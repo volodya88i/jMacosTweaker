@@ -76,6 +76,8 @@ public final class ControlCore: @unchecked Sendable {
     private var releaseFailures = 0
     private var unlockRequestedAt: TimeInterval?
     private var lastUnlockAttempt: TimeInterval?
+    /// Set while an unlock was written and has not been seen to take effect.
+    private var unlockPendingSince: TimeInterval?
     private var lastSlew: [Int: TimeInterval] = [:]
     private var curveGoals: [Int: Double] = [:]
     /// The control temperature with short spikes removed, for curves.
@@ -108,6 +110,18 @@ public final class ControlCore: @unchecked Sendable {
             journal = saved
             restoreFromJournal()
         }
+        relockIfLeftOpen()
+    }
+
+    /// Versions up to 0.3.0 could leave the fans unlocked with nothing on record. If no fan is in manual mode, nobody is
+    /// using the unlock, so it is taken off. A tool that does control the fans has one in manual mode and is left alone.
+    private func relockIfLeftOpen() {
+        guard fanCapability.isAvailable, journal.isEmpty, port.read(KeyWhitelist.unlock) == 1,
+              !inputs.fanLimits.isEmpty,
+              inputs.fanLimits.keys.allSatisfy({ port.read(FanKeys.mode($0)).map { $0 != FanModeValue.manual } ?? false }) else { return }
+        journal.originalUnlock = 0
+        persistJournal()
+        finishFanRelease()
     }
 
     public var needsTimer: Bool {
@@ -181,6 +195,7 @@ public final class ControlCore: @unchecked Sendable {
         lastError = nil
         resetCurveState()
         restoreFromJournal()
+        relockIfLeftOpen()
     }
 
     /// On SIGTERM: hands everything back but keeps the charge policy, so it applies again at next start.
@@ -450,8 +465,11 @@ public final class ControlCore: @unchecked Sendable {
 
     private func enterManual(fan: Int) -> Bool {
         var updated = journal
-        if updated.originalUnlock == nil, port.info(KeyWhitelist.unlock) != nil, let unlock = port.read(KeyWhitelist.unlock) {
-            updated.originalUnlock = unlock
+        if updated.originalUnlock == nil, port.info(KeyWhitelist.unlock) != nil, port.read(KeyWhitelist.unlock) != nil {
+            // Always 0, whatever it reads now. Firmware rests at 0, and a 1 is our own last unlock, still reading back late
+            // or left behind. Recording it as the original made every later release "restore" the unlock, and with it on,
+            // firmware keeps the fans at minimum speed even on a cool Mac with this app gone (owner report, 2026-12-22).
+            updated.originalUnlock = 0
         }
         guard let mode = port.read(FanKeys.mode(fan)) else {
             fault("Could not read the current fan mode, so fan control stopped.")
@@ -472,6 +490,7 @@ public final class ControlCore: @unchecked Sendable {
             // Once per tick, however many fans are waiting on it.
             if lastUnlockAttempt != clockNow {
                 lastUnlockAttempt = clockNow
+                unlockPendingSince = clockNow
                 _ = writer.attempt(.unlockFans(true))
             }
             if unlockRequestedAt == nil { unlockRequestedAt = clockNow }
@@ -479,6 +498,7 @@ public final class ControlCore: @unchecked Sendable {
                 return settleOrFault("Enabling manual fan control did not take effect.")
             }
         }
+        unlockPendingSince = nil
         guard writer.attempt(.fanMode(fan: fan, value: FanModeValue.manual)) else {
             return settleOrFault("The hardware refused manual mode on fan \(fan + 1).")
         }
@@ -545,10 +565,16 @@ public final class ControlCore: @unchecked Sendable {
         }
         releaseFailures = 0
         unlockRequestedAt = nil
-        if let unlock = journal.originalUnlock {
+        if journal.originalUnlock != nil {
+            // An unlock takes seconds to show. Until it has been seen, a 0 here may only be the old value, and leaving it at
+            // that let the unlock arrive afterwards with nobody left to undo it. So 0 is written until that time is over.
+            let pending = unlockPendingSince.map { clockNow - $0 < timing.unlockSettle } ?? false
+            var locked = port.read(KeyWhitelist.unlock) == 0
             // Reads back late as well, so the next tick's read is what confirms it.
-            if port.read(KeyWhitelist.unlock) == unlock || writer.attempt(.unlockFans(unlock != 0)) {
+            if !locked || pending { locked = writer.attempt(.unlockFans(false)) }
+            if locked, !pending {
                 journal.originalUnlock = nil
+                unlockPendingSince = nil
             }
         }
         persistJournal()

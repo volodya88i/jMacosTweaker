@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.1 - 2026-12-22
+
+- Fixed: fans could stay at about 2400 rpm on a cool Mac, in Auto and even with the app gone. The helper unlocks the fans to
+  control them and could leave them unlocked, after quick changes of mode or when control ended seconds after it began. It
+  now always locks them again, and takes off an unlock left behind by an earlier version as it starts.
+- Holding the ruler on a temperature chart takes less processor and graphics time. It no longer redraws the chart, and
+  follows the pointer 30 times a second instead of up to 120.
+
 ## 0.3.0 - 2026-12-22
 
 Tweaks

@@ -311,7 +311,15 @@ final class MonitorStore {
         if let value = batch.disk { disk.apply(value) }
         if let value = batch.processes { processes.current = value }
         if let value = batch.descriptors { sensors.replaceCatalog(value) }
-        if let value = batch.temperatureSummary { sensors.recordSummary(value) }
+        if let value = batch.temperatureSummary {
+            #if DEBUG
+            // A full chart from the start, for measuring the ruler.
+            if CommandLine.arguments.contains("--ruler-sweep"), sensors.summaryTimes.count == 0 {
+                for _ in 0..<119 { sensors.recordSummary(value) }
+            }
+            #endif
+            sensors.recordSummary(value)
+        }
         let now = ProcessInfo.processInfo.systemUptime
         if let value = batch.temperatures { sensors.apply(readings: value, now: now) }
         if let value = batch.electrical { sensors.apply(readings: value, now: now) }

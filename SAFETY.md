@@ -162,6 +162,12 @@ with no cookies, cache or credentials. The only header beyond the defaults is `U
 numbers (`ReleaseCheckTests`). The release link is built from that number, never taken from the reply. Nothing is
 downloaded or installed. The helper makes no network requests.
 
+## Review of 2026-12-22
+
+| Finding | Risk | Change |
+| --- | --- | --- |
+| `Ftst` could stay at 1 after control ended: a late read-back was recorded as its original value, or an unlock still on its way arrived after the release | Fans at minimum speed for good, louder but never too slow for safety | Always released to 0, written until a pending unlock is over, and checked at helper start. `UnlockLeftOpenTests` |
+
 ## Known weaknesses
 
 - **Client verification is weaker without a Developer ID.** Ad-hoc signing has no team identity. The helper relies

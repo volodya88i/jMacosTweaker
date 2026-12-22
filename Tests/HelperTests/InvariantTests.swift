@@ -1316,3 +1316,66 @@ final class ConfigurableProtectionTests: XCTestCase {
         XCTAssertNotNil(core.status(protocolVersion: 4).supervisorReason)
     }
 }
+
+/// Owner report, 2026-12-22: fans at 2400 rpm on a cool Mac, in Auto and with the app gone. `Ftst` had been left at 1.
+final class UnlockLeftOpenTests: XCTestCase {
+    private func run(_ core: ControlCore, _ port: MockPort, seconds: ClosedRange<Int>) {
+        for second in seconds {
+            port.firmwareTick()
+            core.heartbeat(now: TimeInterval(second))
+            core.tick(now: TimeInterval(second))
+        }
+    }
+
+    func testAnUnlockStillReadingBackIsNotTakenForTheOriginal() {
+        let port = MockPort()
+        port.externallySet(KeyWhitelist.unlock, 1)
+        port.externallySet(FanKeys.mode(0), 0)
+        port.externallySet(FanKeys.mode(1), 0)
+        let core = makeCore(port: port)
+        core.clientConnected(now: 0)
+        _ = core.applyFans(allFans(.maximum), now: 0)
+        _ = core.applyFans(allFans(.system), now: 1)
+        run(core, port, seconds: 2...5)
+        XCTAssertEqual(port.value(KeyWhitelist.unlock), 0)
+        XCTAssertFalse(core.needsTimer, "nothing left to undo")
+    }
+
+    func testLettingGoBeforeTheUnlockArrivesStillEndsLocked() {
+        let port = MockPort()
+        port.unlockDelayTicks = 4
+        let core = makeCore(port: port)
+        core.clientConnected(now: 0)
+        _ = core.applyFans(allFans(.maximum), now: 0)
+        run(core, port, seconds: 1...1)
+        _ = core.applyFans(allFans(.system), now: 2)
+        run(core, port, seconds: 3...30)
+        XCTAssertEqual(port.value(KeyWhitelist.unlock), 0)
+        XCTAssertFalse(core.needsTimer)
+    }
+
+    func testAForgottenUnlockIsTakenOffAtStart() {
+        let port = MockPort()
+        port.externallySet(KeyWhitelist.unlock, 1)
+        port.externallySet(FanKeys.mode(0), 0)
+        port.externallySet(FanKeys.mode(1), 0)
+        let core = makeCore(port: port)
+        core.start()
+        run(core, port, seconds: 1...3)
+        XCTAssertEqual(port.value(KeyWhitelist.unlock), 0)
+        XCTAssertEqual(port.value(FanKeys.mode(0)), 3, "firmware is in charge again")
+        XCTAssertFalse(core.needsTimer)
+    }
+
+    func testAnotherToolInControlIsLeftAlone() {
+        let port = MockPort()
+        port.externallySet(KeyWhitelist.unlock, 1)
+        port.externallySet(FanKeys.mode(1), 1)
+        makeCore(port: port).start()
+        XCTAssertTrue(port.writes.isEmpty)
+        let unverified = MockPort()
+        unverified.externallySet(KeyWhitelist.unlock, 1)
+        makeCore(port: unverified, fanCapability: .unavailable("no")).start()
+        XCTAssertTrue(unverified.writes.isEmpty)
+    }
+}

@@ -94,17 +94,6 @@ struct TemperatureChart: View {
     /// Off where the same areas are already listed with their values right above.
     var showsLegend = true
 
-    /// Where the pointer is while the button is down, as a fraction of the width.
-    @State private var ruler: CGFloat? = Self.initialRuler
-
-    /// Debug builds take `--ruler`, so snapshots can show the ruler.
-    private static var initialRuler: CGFloat? {
-        #if DEBUG
-        if CommandLine.arguments.contains("--ruler") { return 0.35 }
-        #endif
-        return nil
-    }
-
     static func color(_ area: TemperatureArea) -> Color {
         switch area {
         case .cpu: .orange
@@ -115,7 +104,7 @@ struct TemperatureChart: View {
     }
 
     /// The vertical range, in whole tens of degrees.
-    private struct Scale {
+    struct Scale {
         let bottom: Float, top: Float
 
         @MainActor init?(_ sensors: SensorsModel, _ areas: [TemperatureArea]) {
@@ -142,34 +131,12 @@ struct TemperatureChart: View {
         let areas = TemperatureArea.allCases.filter { sensors.areaHistory[$0] != nil }
         VStack(alignment: .leading, spacing: 8) {
             if showsLegend { legend(areas, sensors) }
-            GeometryReader { geometry in
-                let size = geometry.size
-                let count = sensors.summaryTimes.count
-                let index = ruler.flatMap { count > 1 ? Int(($0 * CGFloat(count - 1)).rounded()) : nil }
-                Canvas { graphics, size in draw(in: &graphics, size: size, sensors: sensors, areas: areas, index: index) }
-                    .contentShape(Rectangle())
-                    .gesture(
-                        DragGesture(minimumDistance: 0)
-                            .onChanged { ruler = min(max($0.location.x / max(size.width, 1), 0), 1) }
-                            .onEnded { _ in ruler = nil }
-                    )
-                    .overlay(alignment: .topLeading) {
-                        if let index {
-                            let x = CGFloat(index) / CGFloat(count - 1) * size.width
-                            // On the side with more room, so it covers neither the line nor the edge of the card.
-                            let onRight = x < size.width / 2
-                            readout(index, areas: areas, sensors: sensors)
-                                .fixedSize()
-                                .frame(width: max(onRight ? size.width - x - 10 : x - 10, 0), height: size.height, alignment: onRight ? .leading : .trailing)
-                                .offset(x: onRight ? x + 10 : 0)
-                                .allowsHitTesting(false)
-                        }
-                    }
-            }
-            .frame(height: height)
+            // The ruler is a view of its own on top. The curves below are not drawn again while the pointer moves.
+            Canvas { graphics, size in draw(in: &graphics, size: size, sensors: sensors, areas: areas) }
+                .overlay { TemperatureRuler(context: context, areas: areas) }
+                .frame(height: height)
         }
-        .zIndex(ruler == nil ? 0 : 1)
-        .help(ruler == nil ? String(localized: "Press and hold to read a value") : "")
+        .zIndex(1)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(String(localized: "Temperature history"))
     }
@@ -188,44 +155,7 @@ struct TemperatureChart: View {
         }
     }
 
-    /// An area that started reporting later has a shorter history. The newest entries line up, not the oldest.
-    private func value(_ area: TemperatureArea, at index: Int, _ sensors: SensorsModel) -> Float? {
-        guard let history = sensors.areaHistory[area] else { return nil }
-        let own = index - (sensors.summaryTimes.count - history.count)
-        guard (0..<history.count).contains(own), !history[own].isNaN else { return nil }
-        return history[own]
-    }
-
-    /// The time under the ruler and every temperature at that moment.
-    private func readout(_ index: Int, areas: [TemperatureArea], sensors: SensorsModel) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(Date(timeIntervalSinceReferenceDate: sensors.summaryTimes[index]).formatted(date: .omitted, time: .standard))
-                .foregroundStyle(.secondary)
-            Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 2) {
-                ForEach(Array(stride(from: 0, to: areas.count, by: 2)), id: \.self) { row in
-                    GridRow {
-                        ForEach(areas[row..<min(row + 2, areas.count)]) { area in
-                            HStack(spacing: 4) {
-                                Circle().fill(Self.color(area)).frame(width: 6, height: 6)
-                                Text(area.title).foregroundStyle(.secondary)
-                                Text(value(area, at: index, sensors).map { Format.temperature(Double($0), unit: context.unit) } ?? "–")
-                                    .fontWeight(.semibold)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        .font(.caption)
-        .monospacedDigit()
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(.primary.opacity(0.15)))
-        .shadow(color: .black.opacity(0.25), radius: 5, y: 1)
-    }
-
-    private func draw(in graphics: inout GraphicsContext, size: CGSize, sensors: SensorsModel, areas: [TemperatureArea], index: Int?) {
+    private func draw(in graphics: inout GraphicsContext, size: CGSize, sensors: SensorsModel, areas: [TemperatureArea]) {
         guard let scale = Scale(sensors, areas) else { return }
         for line in stride(from: scale.bottom, through: scale.top, by: 10) {
             var grid = Path()
@@ -252,19 +182,6 @@ struct TemperatureChart: View {
                 drawing = true
             }
             graphics.stroke(path, with: .color(Self.color(area)), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
-        }
-        guard let index else { return }
-        let x = CGFloat(index) * step
-        var line = Path()
-        line.move(to: CGPoint(x: x, y: 0))
-        line.addLine(to: CGPoint(x: x, y: size.height))
-        graphics.stroke(line, with: .color(.primary.opacity(0.55)), lineWidth: 1)
-        for area in areas {
-            guard let value = value(area, at: index, sensors) else { continue }
-            let y = scale.y(value, size.height)
-            let dot = Path(ellipseIn: CGRect(x: x - 3.5, y: y - 3.5, width: 7, height: 7))
-            graphics.fill(dot, with: .color(Self.color(area)))
-            graphics.stroke(dot, with: .color(.white), lineWidth: 1.2)
         }
     }
 }
