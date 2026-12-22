@@ -47,7 +47,7 @@ final class UpdateChecker {
         guard settings.stored.checkForUpdates else {
             loop?.cancel()
             loop = nil
-            state = .off
+            if state != .off { state = .off }
             return
         }
         guard loop == nil else { return }

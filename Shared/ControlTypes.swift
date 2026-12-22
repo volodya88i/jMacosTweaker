@@ -213,6 +213,7 @@ public struct HelperReply: Codable, Sendable {
     func status(reply: @escaping @Sendable (Data?) -> Void)
     func applyFans(_ request: Data, reply: @escaping @Sendable (Data?) -> Void)
     func applyCharge(_ request: Data, reply: @escaping @Sendable (Data?) -> Void)
+    func applyEnergy(_ request: Data, reply: @escaping @Sendable (Data?) -> Void)
     func heartbeat()
     func restoreDefaults(reply: @escaping @Sendable (Data?) -> Void)
 }
@@ -235,5 +236,28 @@ public struct PinnedClient: Codable, Hashable, Sendable {
     public init(cdhash: String, path: String) {
         self.cdhash = cdhash
         self.path = path
+    }
+}
+
+/// The three energy modes in System Settings, under Battery.
+public enum EnergyMode: Int, Codable, CaseIterable, Hashable, Sendable {
+    case automatic = 0
+    case lowPower = 1
+    case highPower = 2
+}
+
+public enum PowerSource: String, Codable, CaseIterable, Hashable, Sendable {
+    case battery
+    case adapter
+}
+
+/// One energy mode for one power source. The helper passes it on to macOS; it is not control the app has to give back.
+public struct EnergyRequest: Codable, Hashable, Sendable {
+    public var source: PowerSource
+    public var mode: EnergyMode
+
+    public init(source: PowerSource, mode: EnergyMode) {
+        self.source = source
+        self.mode = mode
     }
 }

@@ -95,7 +95,7 @@ struct ChargeLimitSection: View {
 
     var body: some View {
         Card {
-            CardHeader(symbol: "bolt.batteryblock", title: String(localized: "Charge Limit")) {
+            CardHeader(symbol: "bolt.batteryblock.fill", title: String(localized: "Charge Limit"), tint: Module.battery.tint) {
                 if let limit = control.nativeChargeLimit, limit < 100 { Text("\(limit)%") }
             }
             if !control.nativeChargeOptions.isEmpty {
@@ -311,7 +311,7 @@ struct ChargePauseCard: View {
 
     private var fullCard: some View {
         Card {
-            CardHeader(symbol: "pause.circle", title: String(localized: "Pause Charging")) {
+            CardHeader(symbol: "pause.fill", title: String(localized: "Pause Charging"), tint: .orange) {
                 if control.chargePause != nil { StatusBadge(text: String(localized: "Paused"), color: .orange) }
             }
             if let pause = control.chargePause {

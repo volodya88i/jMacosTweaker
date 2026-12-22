@@ -27,6 +27,8 @@ final class HelperClient {
     @ObservationIgnored private var heartbeatTask: Task<Void, Never>?
     @ObservationIgnored private var activity: (any NSObjectProtocol)?
     @ObservationIgnored private var missedBeats = 0
+    /// The helper went away and came back, or its connection was dropped. It then holds no fan request.
+    @ObservationIgnored var onInterruption: () -> Void = {}
     private static let maxMissedBeats = 6
 
     private func proxy(onError: @escaping @Sendable (any Error) -> Void) -> (any HelperXPC)? {
@@ -41,7 +43,7 @@ final class HelperClient {
             }
             // The helper restarted, and restored system control as it started. Show that rather than the old state.
             active.interruptionHandler = { [weak self] in
-                Task { @MainActor in await self?.refresh() }
+                Task { @MainActor in self?.onInterruption() }
             }
             active.resume()
             connection = active
@@ -95,12 +97,21 @@ final class HelperClient {
         await send { proxy, reply in proxy.applyCharge(data, reply: reply) }
     }
 
+    /// Returns what went wrong, or nil. An error here concerns only this request, so it is not kept as the helper's own.
+    func applyEnergy(_ request: EnergyRequest) async -> String? {
+        guard let data = try? JSONEncoder().encode(request) else { return nil }
+        let reply = await send { proxy, reply in proxy.applyEnergy(data, reply: reply) }
+        update(\.lastError, reply?.status.lastError)
+        return reply == nil ? String(localized: "The helper is not responding.") : reply?.error
+    }
+
     func restoreDefaults() async {
         await send { proxy, reply in proxy.restoreDefaults(reply: reply) }
         updateHeartbeat()
     }
 
-    private func send(_ call: @escaping (any HelperXPC, @escaping @Sendable (Data?) -> Void) -> Void) async {
+    @discardableResult
+    private func send(_ call: @escaping (any HelperXPC, @escaping @Sendable (Data?) -> Void) -> Void) async -> HelperReply? {
         let data: Data? = await withCheckedContinuation { (continuation: CheckedContinuation<Data?, Never>) in
             let once = ResumeOnce(continuation)
             guard let proxy = proxy(onError: { _ in once.resume(nil) }) else {
@@ -117,16 +128,17 @@ final class HelperClient {
         guard let data, let reply = try? JSONDecoder().decode(HelperReply.self, from: data) else {
             update(\.state, .notResponding)
             update(\.status, nil)
-            return
+            return nil
         }
         guard reply.status.protocolVersion == helperProtocolVersion else {
             update(\.state, .outdated)
             update(\.status, nil)
-            return
+            return nil
         }
         update(\.state, .running)
         update(\.status, reply.status)
         update(\.lastError, reply.error ?? reply.status.lastError)
+        return reply
     }
 
     /// Runs only while fans are under control. If it stops, the helper hands the fans back. Invariant 3.
@@ -172,7 +184,7 @@ final class HelperClient {
     }
 
     /// This build's code hash. It cannot change while the app runs, so it is read once.
-    private static let ownCodeHash: String? = readOwnCodeHash()
+    static let ownCodeHash: String? = readOwnCodeHash()
 
     private static func readOwnCodeHash() -> String? {
         var code: SecCode?

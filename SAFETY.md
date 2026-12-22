@@ -130,6 +130,29 @@ applies all of its own checks to a root-owned staged copy, as before. Arguments 
 escaped for AppleScript (tested with spaces, quotes and apostrophes in paths). **Remove Helper…** restores defaults
 first, then runs `uninstall_helper.sh` the same way.
 
+The dialog can stay open for minutes, and the app may sit in a folder other processes can write to. So after it, nothing is
+trusted by path. Root copies the script into a private folder and runs the copy only if its SHA-256 is the one the app read
+while its signature was intact, and `install_helper.sh --expect-cdhash` installs only the build with the running app's code
+hash (a changed script was tested and is refused).
+
+## Tweaks
+
+- The page changes preferences of the current user only, through the same service as `defaults`. The value each preference
+  had before is saved before the first change, and undoing restores exactly that (`TweakEngineTests`). Settings managed by a
+  configuration profile are left alone.
+- **Energy Mode** is the only tweak the helper takes part in. The request is two closed enums. The helper turns them into
+  arguments for `/usr/bin/pmset`, run with an empty environment and off the control queue, and reads the result back
+  (`EnergyControlTests`).
+- The DNS cache and the Spotlight index need root and use fixed commands built into the app, after the macOS password dialog.
+- **Touch ID for sudo** adds one line to `/etc/pam.d/sudo_local` and takes only that line out again (`SudoTouchIDTests`).
+  macOS guards that folder even from root and refused the command when it ran through the password dialog (2026-12-22). The
+  app does not work around this: it opens the command in Terminal, where macOS asks the user for permission.
+- **Efficiency cores only** gives the user's own processes the system's background priority with `setpriority`. It is taken
+  back when an app leaves the list and when jMacosTweaker quits. After a crash of jMacosTweaker it stays until the app is
+  restarted or taken off the list. Process IDs are looked up by path right before each change, so a reused one is not touched.
+- **Dock gaps** change only the list of Dock tiles, and never write it if it could not be read.
+- Nothing here touches System Integrity Protection, Gatekeeper, FileVault or the firewall.
+
 ## Network
 
 The app makes one kind of network request, and only with Settings > Updates on (off by default): a GET of

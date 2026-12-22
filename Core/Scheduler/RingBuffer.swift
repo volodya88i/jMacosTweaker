@@ -25,6 +25,12 @@ public struct RingBuffer<Element: Sendable>: Sendable {
         }
     }
 
+    /// Oldest first.
+    public subscript(index: Int) -> Element {
+        precondition((0..<count).contains(index))
+        return storage[(head - count + index + capacity) % capacity]
+    }
+
     public var last: Element? {
         count == 0 ? nil : storage[(head - 1 + capacity) % capacity]
     }

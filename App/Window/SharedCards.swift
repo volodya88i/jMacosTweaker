@@ -5,8 +5,7 @@ import SwiftUI
 
 /// One metric: icon and title, a big number, one line of detail, and recent history.
 struct MetricTile: View {
-    let symbol: String
-    let title: String
+    let module: Module
     let value: String
     var unit = "%"
     let detail: String
@@ -17,7 +16,7 @@ struct MetricTile: View {
 
     var body: some View {
         Card {
-            CardHeader(symbol: symbol, title: title)
+            CardHeader(symbol: module.symbol, title: module.title, tint: module.tint)
             VStack(alignment: .leading, spacing: 2) {
                 BigValue(value: value, unit: unit, color: LevelColor.color(level, fallback: .primary))
                 Text(detail)
@@ -49,8 +48,10 @@ struct TemperatureRows: View {
             ForEach(rows, id: \.0) { area, celsius in
                 let level = LevelColor.temperatureLevel(celsius)
                 HStack(spacing: 10) {
+                    // Doubles as the legend of the chart below.
+                    Circle().fill(TemperatureChart.color(area)).frame(width: 7, height: 7)
                     Text(area == .cpu ? String(localized: "CPU hottest") : area.title)
-                        .frame(width: 92, alignment: .leading)
+                        .frame(width: 86, alignment: .leading)
                         .lineLimit(1)
                     // State colors, not the graph color: a bar that means "fine" should not look like an alarm.
                     CapsuleBar(fraction: (celsius - 20) / 85, tint: LevelColor.color(level, fallback: .green))
@@ -72,22 +73,37 @@ struct TemperatureCard: View {
     let context: AppContext
 
     var body: some View {
-        Card {
-            CardHeader(symbol: "thermometer.medium", title: String(localized: "Temperature")) {
+        Card(fillsHeight: true) {
+            CardHeader(symbol: "thermometer.medium", title: String(localized: "Temperature"), tint: Module.temperature.tint) {
                 if let hottest = context.store.sensors.summary?.hottest {
                     Text("Hottest \(Format.temperature(hottest, unit: context.unit))")
                 }
             }
             TemperatureRows(context: context)
+            Spacer(minLength: 4)
+            TemperatureChart(context: context, height: 54, showsLegend: false)
         }
     }
 }
 
 /// Recent temperatures of each area in one chart, one system color per area. The legend repeats each color with the
-/// current value, so a reading never depends on telling colors apart alone.
+/// current value, so a reading never depends on telling colors apart alone. Press and hold to read any moment.
 struct TemperatureChart: View {
     let context: AppContext
     var height: CGFloat = 70
+    /// Off where the same areas are already listed with their values right above.
+    var showsLegend = true
+
+    /// Where the pointer is while the button is down, as a fraction of the width.
+    @State private var ruler: CGFloat? = Self.initialRuler
+
+    /// Debug builds take `--ruler`, so snapshots can show the ruler.
+    private static var initialRuler: CGFloat? {
+        #if DEBUG
+        if CommandLine.arguments.contains("--ruler") { return 0.35 }
+        #endif
+        return nil
+    }
 
     static func color(_ area: TemperatureArea) -> Color {
         switch area {
@@ -98,66 +114,158 @@ struct TemperatureChart: View {
         }
     }
 
+    /// The vertical range, in whole tens of degrees.
+    private struct Scale {
+        let bottom: Float, top: Float
+
+        @MainActor init?(_ sensors: SensorsModel, _ areas: [TemperatureArea]) {
+            var low = Float.infinity, high = -Float.infinity
+            for area in areas {
+                sensors.areaHistory[area]?.forEach { value in
+                    guard !value.isNaN else { return }
+                    low = min(low, value)
+                    high = max(high, value)
+                }
+            }
+            guard low.isFinite, high.isFinite else { return nil }
+            bottom = floor(low / 10) * 10
+            top = max(ceil(high / 10) * 10, bottom + 10)
+        }
+
+        func y(_ value: Float, _ height: CGFloat) -> CGFloat {
+            height - CGFloat((value - bottom) / (top - bottom)) * height
+        }
+    }
+
     var body: some View {
         let sensors = context.store.sensors
         let areas = TemperatureArea.allCases.filter { sensors.areaHistory[$0] != nil }
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 12) {
-                ForEach(areas) { area in
-                    HStack(spacing: 4) {
-                        Circle()
-                            .fill(Self.color(area))
-                            .frame(width: 7, height: 7)
-                        Text(area.title).foregroundStyle(.secondary)
-                        Text(Format.temperature(sensors.summary.flatMap(area.value), unit: context.unit))
-                            .monospacedDigit()
-                    }
-                    .font(.caption)
-                    .lineLimit(1)
-                }
-            }
-            Canvas { graphics, size in
-                var low = Float.infinity, high = -Float.infinity
-                for area in areas {
-                    sensors.areaHistory[area]?.forEach { value in
-                        guard !value.isNaN else { return }
-                        low = min(low, value)
-                        high = max(high, value)
-                    }
-                }
-                guard low.isFinite, high.isFinite else { return }
-                let bottom = floor(low / 10) * 10, top = max(ceil(high / 10) * 10, bottom + 10)
-                for line in stride(from: bottom, through: top, by: 10) {
-                    let y = size.height - CGFloat((line - bottom) / (top - bottom)) * size.height
-                    var grid = Path()
-                    grid.move(to: CGPoint(x: 0, y: y))
-                    grid.addLine(to: CGPoint(x: size.width, y: y))
-                    graphics.stroke(grid, with: .color(.secondary.opacity(0.2)), lineWidth: 0.5)
-                }
-                for area in areas {
-                    guard let history = sensors.areaHistory[area], history.count > 1 else { continue }
-                    let step = size.width / CGFloat(history.count - 1)
-                    let offset = 0
-                    var path = Path()
-                    var drawing = false
-                    var index = 0
-                    history.forEach { value in
-                        defer { index += 1 }
-                        guard !value.isNaN else {
-                            drawing = false
-                            return
+            if showsLegend { legend(areas, sensors) }
+            GeometryReader { geometry in
+                let size = geometry.size
+                let count = sensors.summaryTimes.count
+                let index = ruler.flatMap { count > 1 ? Int(($0 * CGFloat(count - 1)).rounded()) : nil }
+                Canvas { graphics, size in draw(in: &graphics, size: size, sensors: sensors, areas: areas, index: index) }
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 0)
+                            .onChanged { ruler = min(max($0.location.x / max(size.width, 1), 0), 1) }
+                            .onEnded { _ in ruler = nil }
+                    )
+                    .overlay(alignment: .topLeading) {
+                        if let index {
+                            let x = CGFloat(index) / CGFloat(count - 1) * size.width
+                            // On the side with more room, so it covers neither the line nor the edge of the card.
+                            let onRight = x < size.width / 2
+                            readout(index, areas: areas, sensors: sensors)
+                                .fixedSize()
+                                .frame(width: max(onRight ? size.width - x - 10 : x - 10, 0), height: size.height, alignment: onRight ? .leading : .trailing)
+                                .offset(x: onRight ? x + 10 : 0)
+                                .allowsHitTesting(false)
                         }
-                        let point = CGPoint(x: CGFloat(offset + index) * step, y: size.height - CGFloat((value - bottom) / (top - bottom)) * size.height)
-                        if drawing { path.addLine(to: point) } else { path.move(to: point) }
-                        drawing = true
                     }
-                    graphics.stroke(path, with: .color(Self.color(area)), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
-                }
             }
             .frame(height: height)
         }
+        .zIndex(ruler == nil ? 0 : 1)
+        .help(ruler == nil ? String(localized: "Press and hold to read a value") : "")
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(String(localized: "Temperature history"))
+    }
+
+    private func legend(_ areas: [TemperatureArea], _ sensors: SensorsModel) -> some View {
+        HStack(spacing: 12) {
+            ForEach(areas) { area in
+                HStack(spacing: 4) {
+                    Circle().fill(Self.color(area)).frame(width: 7, height: 7)
+                    Text(area.title).foregroundStyle(.secondary)
+                    Text(Format.temperature(sensors.summary.flatMap(area.value), unit: context.unit)).monospacedDigit()
+                }
+                .font(.caption)
+                .lineLimit(1)
+            }
+        }
+    }
+
+    /// An area that started reporting later has a shorter history. The newest entries line up, not the oldest.
+    private func value(_ area: TemperatureArea, at index: Int, _ sensors: SensorsModel) -> Float? {
+        guard let history = sensors.areaHistory[area] else { return nil }
+        let own = index - (sensors.summaryTimes.count - history.count)
+        guard (0..<history.count).contains(own), !history[own].isNaN else { return nil }
+        return history[own]
+    }
+
+    /// The time under the ruler and every temperature at that moment.
+    private func readout(_ index: Int, areas: [TemperatureArea], sensors: SensorsModel) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(Date(timeIntervalSinceReferenceDate: sensors.summaryTimes[index]).formatted(date: .omitted, time: .standard))
+                .foregroundStyle(.secondary)
+            Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 2) {
+                ForEach(Array(stride(from: 0, to: areas.count, by: 2)), id: \.self) { row in
+                    GridRow {
+                        ForEach(areas[row..<min(row + 2, areas.count)]) { area in
+                            HStack(spacing: 4) {
+                                Circle().fill(Self.color(area)).frame(width: 6, height: 6)
+                                Text(area.title).foregroundStyle(.secondary)
+                                Text(value(area, at: index, sensors).map { Format.temperature(Double($0), unit: context.unit) } ?? "–")
+                                    .fontWeight(.semibold)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .font(.caption)
+        .monospacedDigit()
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(.primary.opacity(0.15)))
+        .shadow(color: .black.opacity(0.25), radius: 5, y: 1)
+    }
+
+    private func draw(in graphics: inout GraphicsContext, size: CGSize, sensors: SensorsModel, areas: [TemperatureArea], index: Int?) {
+        guard let scale = Scale(sensors, areas) else { return }
+        for line in stride(from: scale.bottom, through: scale.top, by: 10) {
+            var grid = Path()
+            grid.move(to: CGPoint(x: 0, y: scale.y(line, size.height)))
+            grid.addLine(to: CGPoint(x: size.width, y: scale.y(line, size.height)))
+            graphics.stroke(grid, with: .color(.secondary.opacity(0.2)), lineWidth: 0.5)
+        }
+        let count = sensors.summaryTimes.count
+        guard count > 1 else { return }
+        let step = size.width / CGFloat(count - 1)
+        for area in areas {
+            guard let history = sensors.areaHistory[area] else { continue }
+            var path = Path()
+            var drawing = false
+            var position = count - history.count
+            history.forEach { value in
+                defer { position += 1 }
+                guard !value.isNaN else {
+                    drawing = false
+                    return
+                }
+                let point = CGPoint(x: CGFloat(position) * step, y: scale.y(value, size.height))
+                if drawing { path.addLine(to: point) } else { path.move(to: point) }
+                drawing = true
+            }
+            graphics.stroke(path, with: .color(Self.color(area)), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+        }
+        guard let index else { return }
+        let x = CGFloat(index) * step
+        var line = Path()
+        line.move(to: CGPoint(x: x, y: 0))
+        line.addLine(to: CGPoint(x: x, y: size.height))
+        graphics.stroke(line, with: .color(.primary.opacity(0.55)), lineWidth: 1)
+        for area in areas {
+            guard let value = value(area, at: index, sensors) else { continue }
+            let y = scale.y(value, size.height)
+            let dot = Path(ellipseIn: CGRect(x: x - 3.5, y: y - 3.5, width: 7, height: 7))
+            graphics.fill(dot, with: .color(Self.color(area)))
+            graphics.stroke(dot, with: .color(.white), lineWidth: 1.2)
+        }
     }
 }
 
@@ -401,11 +509,12 @@ struct BatteryCard: View {
     var body: some View {
         let model = context.store.battery
         if let battery = model.current {
-            Card {
-                CardHeader(symbol: "battery.75percent", title: String(localized: "Battery")) {
+            Card(fillsHeight: true) {
+                CardHeader(symbol: "battery.75percent", title: String(localized: "Battery"), tint: Module.battery.tint) {
                     if let health = battery.health { Text("Capacity \(Format.percent(health))") }
                 }
                 BatteryHero(model: model, battery: battery, limit: context.control.nativeChargeLimit)
+                Spacer(minLength: 0)
                 Divider()
                 PowerFlowView(flow: model.flow ?? battery.flow)
                 AccessoryRows(model: model)

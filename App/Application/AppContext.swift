@@ -5,7 +5,7 @@ import SwiftUI
 
 /// Raw values are kept from earlier versions, because snapshot file names and saved state use them.
 enum WindowSection: String, CaseIterable, Identifiable {
-    case dashboard, fans, sensors, performance, battery, widgets, settings
+    case dashboard, fans, sensors, performance, battery, tweaks, widgets, settings
 
     var id: String { rawValue }
 
@@ -16,6 +16,7 @@ enum WindowSection: String, CaseIterable, Identifiable {
         case .sensors: String(localized: "Sensors")
         case .performance: String(localized: "Performance")
         case .battery: String(localized: "Battery")
+        case .tweaks: String(localized: "Tweaks")
         case .widgets: String(localized: "Menu Bar")
         case .settings: String(localized: "Settings")
         }
@@ -28,6 +29,7 @@ enum WindowSection: String, CaseIterable, Identifiable {
         case .sensors: "thermometer.medium"
         case .performance: "cpu.fill"
         case .battery: "battery.75percent"
+        case .tweaks: "wand.and.stars"
         case .widgets: "menubar.rectangle"
         case .settings: "gearshape.fill"
         }
@@ -41,6 +43,7 @@ enum WindowSection: String, CaseIterable, Identifiable {
         case .sensors: .red
         case .performance: .orange
         case .battery: .green
+        case .tweaks: .pink
         case .widgets: .indigo
         case .settings: .gray
         }
@@ -48,7 +51,7 @@ enum WindowSection: String, CaseIterable, Identifiable {
 
     /// Sidebar groups: what the Mac is doing, what can be changed, and the app itself.
     static let monitoring: [WindowSection] = [.dashboard, .sensors, .performance, .battery]
-    static let control: [WindowSection] = [.fans]
+    static let control: [WindowSection] = [.fans, .tweaks]
     static let app: [WindowSection] = [.widgets, .settings]
 }
 
@@ -60,16 +63,18 @@ final class AppContext {
     let store: MonitorStore
     let control: ControlModel
     let updates: UpdateChecker
+    let tweaks: TweaksModel
     var section = WindowSection.dashboard
     var modulesHiddenByMenuBar: [Module] = []
     @ObservationIgnored var openWindow: (WindowSection) -> Void = { _ in }
     @ObservationIgnored var closePanel: () -> Void = {}
 
-    init(settings: AppSettings, store: MonitorStore, control: ControlModel, updates: UpdateChecker) {
+    init(settings: AppSettings, store: MonitorStore, control: ControlModel, updates: UpdateChecker, tweaks: TweaksModel) {
         self.settings = settings
         self.store = store
         self.control = control
         self.updates = updates
+        self.tweaks = tweaks
     }
 
     var engine: SamplingEngine { store.engine }

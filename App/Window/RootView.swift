@@ -36,6 +36,7 @@ struct RootView: View {
         case .sensors: SensorsPage(context: context)
         case .performance: PerformancePage(context: context)
         case .battery: BatteryPage(context: context)
+        case .tweaks: TweaksPage(context: context)
         case .widgets: WidgetsPage(context: context)
         case .settings: SettingsPage(context: context)
         }
@@ -115,7 +116,9 @@ struct OnboardingView: View {
                 feature("chart.xyaxis.line", .blue, String(localized: "Monitoring works right away"),
                         String(localized: "Temperatures, fans, load and power, with no special access and no network."))
                 feature("fan.fill", .cyan, String(localized: "Fan control needs a small helper"),
-                        String(localized: "It changes hardware settings, so it runs as root. You install it with one Terminal command and can remove it the same way. The app never asks for your password."))
+                        String(localized: "It changes hardware settings, so it runs as root. You install and remove it with one click in Settings, and macOS asks for your password in its own window."))
+                feature("wand.and.stars", .pink, String(localized: "Tweaks that can be undone"),
+                        String(localized: "Settings macOS has but does not show, each with a way back to exactly what you had."))
                 feature("menubar.rectangle", .indigo, String(localized: "You choose the menu bar"),
                         String(localized: "CPU and Memory are on to start with. Everything else is under Menu Bar."))
             }

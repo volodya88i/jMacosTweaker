@@ -80,7 +80,7 @@ struct PanelRoot: View {
             if store.availability.hasBattery { ChargePauseCard(context: context, compact: true) }
             LoadGrid(context: context)
             Card {
-                CardHeader(symbol: "thermometer.medium", title: String(localized: "Temperature"))
+                CardHeader(symbol: "thermometer.medium", title: String(localized: "Temperature"), tint: Module.temperature.tint)
                 TemperatureChart(context: context, height: 56)
             }
         }
@@ -149,6 +149,17 @@ private struct PanelFooter: View {
             .disabled(context.control.helper.state != .running)
             .help(String(localized: "Returns fans and charging to system control"))
             Spacer()
+            let keepAwake = context.tweaks.keepAwake
+            if keepAwake.session != nil {
+                Button {
+                    keepAwake.stop()
+                } label: {
+                    Label(String(localized: "Awake"), systemImage: "cup.and.saucer.fill").foregroundStyle(.orange)
+                }
+                .help(keepAwake.status + " " + String(localized: "Click to let the Mac sleep."))
+            } else {
+                KeepAwakeMenu(keepAwake: keepAwake)
+            }
             Button {
                 NSApp.terminate(nil)
             } label: {
@@ -274,24 +285,24 @@ private struct LoadGrid: View {
         let store = context.store
         Grid(horizontalSpacing: 10, verticalSpacing: 10) {
             GridRow {
-                MiniTile(symbol: "cpu", title: String(localized: "CPU"), value: wholePercent(store.cpu.current?.usage), unit: "%",
+                MiniTile(module: .cpu, value: wholePercent(store.cpu.current?.usage), unit: "%",
                          detail: store.sensors.summary?.cpuHottest.map { Format.temperature($0, unit: context.unit) } ?? "",
                          fraction: store.cpu.current?.usage)
                 let memory = store.memory.current
-                MiniTile(symbol: "memorychip", title: String(localized: "Memory"), value: wholePercent(memory?.usage), unit: "%",
+                MiniTile(module: .memory, value: wholePercent(memory?.usage), unit: "%",
                          detail: memory.map { "\(Format.gigabytes($0.used)) GB" } ?? "",
                          fraction: memory?.usage,
                          level: memory?.pressure == .critical ? .critical : memory?.pressure == .warning ? .warning : .normal)
             }
             GridRow {
                 if store.availability.hasGPU {
-                    MiniTile(symbol: "square.stack.3d.up", title: String(localized: "GPU"), value: wholePercent(store.gpu.current?.device), unit: "%",
+                    MiniTile(module: .gpu, value: wholePercent(store.gpu.current?.device), unit: "%",
                              detail: store.sensors.summary?.gpu.map { Format.temperature($0, unit: context.unit) } ?? "",
                              fraction: store.gpu.current?.device)
                 }
                 if let battery = store.battery.current {
-                    MiniTile(symbol: BatteryText.symbol(battery), title: String(localized: "Battery"), value: "\(battery.percent)", unit: "%",
-                             detail: store.battery.flow?.systemWatts.map { String(localized: "\(Format.watts($0)) load") } ?? battery.state.title,
+                    MiniTile(module: .battery, value: "\(battery.percent)", unit: "%",
+                             detail: store.battery.flow?.systemWatts.map { Format.watts($0) } ?? battery.state.title,
                              fraction: Double(battery.percent) / 100,
                              level: BatteryText.level(battery),
                              tint: .green)
@@ -302,8 +313,7 @@ private struct LoadGrid: View {
 }
 
 private struct MiniTile: View {
-    let symbol: String
-    let title: String
+    let module: Module
     let value: String
     let unit: String
     let detail: String
@@ -313,7 +323,7 @@ private struct MiniTile: View {
 
     var body: some View {
         Card(padding: 11) {
-            CardHeader(symbol: symbol, title: title) { Text(detail).monospacedDigit() }
+            CardHeader(symbol: module.symbol, title: module.title, tint: module.tint) { Text(detail).monospacedDigit() }
             BigValue(value: value, unit: unit, size: 24, color: LevelColor.color(level, fallback: .primary))
             if let fraction {
                 CapsuleBar(fraction: fraction, tint: level == .normal ? tint : LevelColor.color(level, fallback: .accentColor), height: 5)

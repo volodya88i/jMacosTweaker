@@ -54,6 +54,12 @@ ring buffers. Graphs use `Canvas`. Models are small and observed separately to k
 Control lives in the helper, so a dead UI cannot strand a fan in a low state, and charge limiting survives closing
 the app.
 
+## Tweaks
+
+`TweakCatalog` is data: preference keys, options and when a change shows. `TweakEngine` applies and undoes them against a
+`PreferenceStoring`, which is the real preference service or a mock. `TweaksModel` in the app adds restarts, the password
+dialog and Keep Awake. Energy modes go App -> XPC -> `EnergyControl` -> `pmset` -> read-back.
+
 ## Data flow
 
 ```

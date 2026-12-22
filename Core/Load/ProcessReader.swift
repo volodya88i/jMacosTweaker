@@ -16,6 +16,10 @@ public struct ProcessUsage: Hashable, Sendable, Identifiable {
         self.cpu = cpu
         self.memory = memory
     }
+
+    func named(_ name: String) -> ProcessUsage {
+        ProcessUsage(pid: pid, name: name, cpu: cpu, memory: memory)
+    }
 }
 
 public struct ProcessSnapshot: Hashable, Sendable {
@@ -25,6 +29,17 @@ public struct ProcessSnapshot: Hashable, Sendable {
     public init(byCPU: [ProcessUsage], byMemory: [ProcessUsage]) {
         self.byCPU = byCPU
         self.byMemory = byMemory
+    }
+
+    /// Looks names up for the rows that made it, not for every process on the Mac.
+    func named(by name: (Int32) -> String) -> ProcessSnapshot {
+        var known: [Int32: String] = [:]
+        func resolve(_ usage: ProcessUsage) -> ProcessUsage {
+            let value = known[usage.pid] ?? name(usage.pid)
+            known[usage.pid] = value
+            return usage.named(value)
+        }
+        return ProcessSnapshot(byCPU: byCPU.map(resolve), byMemory: byMemory.map(resolve))
     }
 
     public static func top(_ all: [ProcessUsage], count: Int) -> ProcessSnapshot {
@@ -41,6 +56,12 @@ public protocol ProcessReading: Sendable {
 }
 
 public enum ProcessMath {
+    /// The executable's file name, if the cut name is really the start of it.
+    public static func fullName(short: String, path: String) -> String {
+        let file = path.split(separator: "/").last.map(String.init) ?? short
+        return file.hasPrefix(short) ? file : short
+    }
+
     /// CPU time is cumulative. Smaller means the PID was reused by a new process, which has no usable difference yet.
     public static func cpu(newTime: UInt64, oldTime: UInt64, elapsedSeconds: TimeInterval, nanosecondsPerTick: Double) -> Double {
         guard elapsedSeconds > 0, newTime >= oldTime else { return 0 }
@@ -92,15 +113,23 @@ public final class ProcessReader: ProcessReading, @unchecked Sendable {
             all.reserveCapacity(times.count)
             for (pid, time) in times {
                 let cpu = previous[pid].map { ProcessMath.cpu(newTime: time, oldTime: $0, elapsedSeconds: elapsed, nanosecondsPerTick: nanosecondsPerTick) } ?? 0
-                all.append(ProcessUsage(pid: pid, name: Self.name(of: pid), cpu: cpu, memory: memory[pid] ?? 0))
+                all.append(ProcessUsage(pid: pid, name: "", cpu: cpu, memory: memory[pid] ?? 0))
             }
-            return ProcessSnapshot.top(all, count: 5)
+            return ProcessSnapshot.top(all, count: 5).named(by: Self.name)
         }
     }
 
+    private static let kernelNameLimit = 31
+
     private static func name(of pid: Int32) -> String {
         var buffer = [UInt8](repeating: 0, count: 256)
-        let length = proc_name(pid, &buffer, UInt32(buffer.count))
-        return length > 0 ? String(decoding: buffer.prefix(Int(length)), as: UTF8.self) : "PID \(pid)"
+        let length = Int(proc_name(pid, &buffer, UInt32(buffer.count)))
+        let short = length > 0 ? String(decoding: buffer.prefix(length), as: UTF8.self) : "PID \(pid)"
+        // The kernel cuts names at 31 bytes, as in "Google Chrome Helper (Renderer". The executable's own name is whole.
+        guard length >= kernelNameLimit else { return short }
+        var path = [UInt8](repeating: 0, count: 4096)
+        let pathLength = Int(proc_pidpath(pid, &path, UInt32(path.count)))
+        guard pathLength > 0 else { return short }
+        return ProcessMath.fullName(short: short, path: String(decoding: path.prefix(pathLength), as: UTF8.self))
     }
 }

@@ -40,7 +40,7 @@ struct FansPage: View {
                 Card { InlineNotice(text: error, level: .warning) }
             }
             Card {
-                CardHeader(symbol: "fan", title: String(localized: "Speed")) { Text(headerDetail) }
+                CardHeader(symbol: "fan.fill", title: String(localized: "Speed"), tint: Module.fans.tint) { Text(headerDetail) }
                 FansGrid(context: context)
                 if store.fans.current.contains(where: { $0.actualRPM == 0 }), control.helper.status?.fansUnderControl.isEmpty != false {
                     Text("Stopped fans are normal: macOS turns them off at low load.")
@@ -100,11 +100,10 @@ struct FansPage: View {
                     Divider()
                 }
                 if showsLink {
-                    Toggle(String(localized: "Same setting for all fans"), isOn: Binding(
+                    SwitchRow(title: String(localized: "Same setting for all fans"), isOn: Binding(
                         get: { fanSettings.linked },
                         set: { control.setLinked($0) }
                     ))
-                    .toggleStyle(.switch)
                     if store.availability.hasBattery { Divider() }
                 }
                 if store.availability.hasBattery {
@@ -523,11 +522,13 @@ private struct AutoSwitchRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Toggle(String(localized: "Switch mode by power source"), isOn: Binding(
+            SwitchRow(title: String(localized: "Switch mode by power source"), isOn: Binding(
                 get: { fan.switchByPowerSource },
-                set: { context.settings.stored.fan.switchByPowerSource = $0 }
+                set: {
+                    context.settings.stored.fan.switchByPowerSource = $0
+                    context.control.powerChoiceChanged()
+                }
             ))
-            .toggleStyle(.switch)
             if fan.switchByPowerSource {
                 HStack(spacing: 16) {
                     picker(String(localized: "On adapter"), \.presetOnAdapter)
@@ -541,7 +542,10 @@ private struct AutoSwitchRow: View {
     private func picker(_ title: String, _ path: WritableKeyPath<FanSettings, FanPreset>) -> some View {
         Picker(title, selection: Binding(
             get: { context.settings.stored.fan[keyPath: path] },
-            set: { context.settings.stored.fan[keyPath: path] = $0 }
+            set: {
+                context.settings.stored.fan[keyPath: path] = $0
+                context.control.powerChoiceChanged()
+            }
         )) {
             ForEach(presets, id: \.self) { Text($0.title).tag($0) }
         }

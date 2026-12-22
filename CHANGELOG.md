@@ -1,5 +1,48 @@
 # Changelog
 
+## 0.3.0 - 2026-12-22
+
+Tweaks
+- **A new Tweaks page.** 39 settings macOS has but does not show, in seven groups: faster feel, Dock and menu bar, Finder,
+  windows and saving, keyboard, screenshots, experimental. Each shows what is really set on this Mac, can show the Terminal command
+  behind it, and goes back to exactly what was there before. "Undo Changes" does that for all of them. Only settings
+  found in macOS 27.3's own programs are listed; many tweaks passed around online no longer exist.
+- **Energy Mode** for adapter and battery: Auto, Low or High, the same setting as in System Settings. Needs the helper.
+- **Efficiency cores only** (experimental): keeps chosen apps and their helper processes off the performance cores. Measured
+  on an M4 Pro, four busy processes went from 41% of the P-cores to 1%. Quitting jMacosTweaker gives every app all cores again.
+- **Gaps between Dock icons**, small or wide.
+- **Keep Awake**, for 30 minutes to 5 hours or until turned off, on the page and in every menu bar popover.
+- **Touch ID for sudo**, through the file Apple provides for it. Opens Terminal, because macOS lets only an app it can ask
+  about change that file.
+- **Maintenance:** turn the display off now, restart the Dock, Finder or menu bar, clear Quick Look previews, flush the DNS cache, rebuild the
+  Spotlight index.
+
+Fixes
+- After a restart of the Mac, the saved fan mode could stay off while the app showed it as selected: the app asked the
+  helper once and gave up after 3 seconds. It now keeps trying for a few minutes, and asks again when the helper restarts.
+- Fan modes set per fan were not restored at launch if the shared mode was Auto.
+- With "Switch mode by power source", a new choice applied only at the next plug or unplug.
+- Cancelling the password dialog of Remove Helper no longer resets the fan mode.
+- A module dropped outside the list on the Menu Bar page stayed dimmed.
+- Process names were cut at 31 characters.
+- "2.317 rpm" and "2.040 MHz" looked like decimals in regions that group digits with a dot. Speeds and frequencies have
+  no separator now, and decimals follow the region.
+
+Safety
+- Installing from the app trusts nothing by path after the password dialog: root runs a private copy of the script, only if
+  its SHA-256 matches, and the script installs only the build that is running.
+- The helper could miss that the app had quit if a connection failed at once. Files it writes are private from the start.
+- The uninstaller waits for the helper to hand everything back, so its warning is no longer false.
+
+Design and speed
+- One color per subject, the same in the sidebar, cards, popovers and the Menu Bar page. Overview and Performance rows
+  line up. Overview has a temperature chart. Press and hold any temperature chart to read the time and every temperature at
+  that moment. Performance shows load average, thermal state and time since restart.
+- Less work per update: process names are looked up for the ten rows shown instead of every process, a small leak of system
+  references per sample is gone, and windows no longer redraw their appearance after every settings change. Overall CPU use
+  is the same as in 0.2.4 within measuring error: about 0.3% of one core with the window closed.
+- The helper protocol is now version 5, so update the helper.
+
 ## 0.2.4 - 2026-11-26
 
 - **Overheat protection is adjustable.** A new card on the Fans page sets when it steps fans up (10-second average,

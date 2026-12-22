@@ -67,7 +67,7 @@ struct WidgetsPage: View {
                         isDragging: dragging == config.module,
                         canMoveUp: index > 0,
                         canMoveDown: index < modules.count - 1,
-                        onDragStart: { dragging = config.module }
+                        onDragStart: { beginDrag(config.module) }
                     )
                     .onDrop(of: [.text], delegate: ModuleDropDelegate(target: config.module, dragging: $dragging, settings: settings))
                 }
@@ -84,6 +84,15 @@ struct WidgetsPage: View {
                 .foregroundStyle(.secondary)
         }
         .sampling(previewSources, every: 2, engine: context.engine)
+    }
+
+    /// A drop outside every row reports nothing back, which left the row dimmed for good. The mouse button always tells.
+    private func beginDrag(_ module: Module) {
+        dragging = module
+        Task {
+            repeat { try? await Task.sleep(for: .milliseconds(100)) } while NSEvent.pressedMouseButtons & 1 != 0
+            dragging = nil
+        }
     }
 }
 
@@ -105,23 +114,6 @@ private struct ModuleDropDelegate: DropDelegate {
     func performDrop(info: DropInfo) -> Bool {
         dragging = nil
         return true
-    }
-}
-
-extension Module {
-    /// Each module's own color, as in System Settings. Modules that are off turn gray.
-    var tint: Color {
-        switch self {
-        case .cpu: .blue
-        case .memory: .green
-        case .gpu: .purple
-        case .temperature: .orange
-        case .fans: .teal
-        case .battery: .green
-        case .power: .yellow
-        case .network: .indigo
-        case .disk: .gray
-        }
     }
 }
 

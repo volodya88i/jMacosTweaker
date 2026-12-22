@@ -5,9 +5,11 @@ the machine, and designed to fail safe.
 
 ![Overview](screenshots/dashboard.png)
 
-| Fans | Sensors | Menu bar |
+| Tweaks | Fans | Menu bar |
 | --- | --- | --- |
-| ![Fans](screenshots/fans.png) | ![Sensors](screenshots/sensors.png) | ![Menu bar popover](screenshots/popover.png) |
+| ![Tweaks](screenshots/tweaks.png) | ![Fans](screenshots/fans.png) | ![Menu bar popover](screenshots/popover.png) |
+
+![Sensors](screenshots/sensors.png)
 
 > **Status: early.** Monitoring works. Fan control is verified on one Mac. The charge limit uses the macOS setting, so it is limited to 80% and above. Control is **off by default** on any Mac and macOS version not listed in
 > [Compatibility](#compatibility).
@@ -30,6 +32,9 @@ the machine, and designed to fail safe.
 - **Pause Charging (needs helper):** stop taking charge for a while, for example for an hour or until the battery is at
   50%, when the macOS limit does not hold. The Mac runs from its battery during the pause, so the level goes down.
   Charging comes back at the chosen time or level, at 20% at the latest, before sleep and after a day at most.
+- **Tweaks:** 39 settings macOS has but does not show, for the Dock, Finder, windows, keyboard and screenshots, each with the
+  Terminal command behind it and a way back to exactly what you had. Also Keep Awake, Energy Mode (needs helper), efficiency cores
+  only for chosen apps, Touch ID for sudo, and small repairs such as flushing the DNS cache.
 - **Appearance:** a native macOS look in light and dark, Liquid Glass on macOS 26 and later, and a graph color that follows
   the system accent color or one you choose.
 

@@ -2,6 +2,11 @@ import Core
 import Foundation
 
 enum Format {
+    /// Decimals the way the user's region writes them, like every other number in macOS.
+    static func decimal(_ format: String, _ value: Double) -> String {
+        String(format: format, locale: .current, value)
+    }
+
     static func percent(_ fraction: Double) -> String {
         "\(Int((fraction * 100).rounded()))%"
     }
@@ -12,8 +17,9 @@ enum Format {
         return "\(Int(value.rounded()))°" + (withUnit && unit == .fahrenheit ? "F" : "")
     }
 
+    /// No thousands separator: in regions that write it as a dot, "2.317 rpm" and "2.040 MHz" read as decimals.
     static func rpm(_ value: Double) -> String {
-        Int(value.rounded()).formatted(.number)
+        "\(Int(value.rounded()))"
     }
 
     /// A stopped fan is not a broken reading.
@@ -23,20 +29,20 @@ enum Format {
 
     static func rate(_ bytesPerSecond: Double) -> String {
         switch bytesPerSecond {
-        case ..<1000: String(format: "%.0f B/s", bytesPerSecond)
-        case ..<1_000_000: String(format: "%.0f KB/s", bytesPerSecond / 1000)
-        case ..<1_000_000_000: String(format: "%.1f MB/s", bytesPerSecond / 1_000_000)
-        default: String(format: "%.2f GB/s", bytesPerSecond / 1_000_000_000)
+        case ..<1000: Format.decimal("%.0f B/s", bytesPerSecond)
+        case ..<1_000_000: Format.decimal("%.0f KB/s", bytesPerSecond / 1000)
+        case ..<1_000_000_000: Format.decimal("%.1f MB/s", bytesPerSecond / 1_000_000)
+        default: Format.decimal("%.2f GB/s", bytesPerSecond / 1_000_000_000)
         }
     }
 
     /// Short enough for the menu bar.
     static func compactRate(_ bytesPerSecond: Double) -> String {
         switch bytesPerSecond {
-        case ..<1000: String(format: "%.0fB", bytesPerSecond)
-        case ..<1_000_000: String(format: "%.0fK", bytesPerSecond / 1000)
-        case ..<1_000_000_000: String(format: "%.1fM", bytesPerSecond / 1_000_000)
-        default: String(format: "%.1fG", bytesPerSecond / 1_000_000_000)
+        case ..<1000: Format.decimal("%.0fB", bytesPerSecond)
+        case ..<1_000_000: Format.decimal("%.0fK", bytesPerSecond / 1000)
+        case ..<1_000_000_000: Format.decimal("%.1fM", bytesPerSecond / 1_000_000)
+        default: Format.decimal("%.1fG", bytesPerSecond / 1_000_000_000)
         }
     }
 
@@ -50,16 +56,21 @@ enum Format {
 
     static func watts(_ value: Double?) -> String {
         guard let value else { return String(localized: "N/A") }
-        return String(format: "%.1f W", value)
+        return Format.decimal("%.1f W", value)
     }
 
     static func gigabytes(_ bytes: UInt64) -> String {
-        String(format: "%.1f", Double(bytes) / 1_073_741_824)
+        Format.decimal("%.1f", Double(bytes) / 1_073_741_824)
     }
 
     static func megahertz(_ value: Double?) -> String {
         guard let value else { return String(localized: "N/A") }
-        return "\(Int(value.rounded()).formatted(.number)) MHz"
+        return "\(Int(value.rounded())) MHz"
+    }
+
+    static func longDuration(_ seconds: TimeInterval) -> String {
+        let minutes = Int(seconds / 60)
+        return minutes >= 1440 ? "\(minutes / 1440) d \(minutes % 1440 / 60) h" : duration(minutes: minutes)
     }
 
     static func duration(minutes: Int) -> String {
@@ -69,9 +80,21 @@ enum Format {
     static func sensorValue(_ value: Double, kind: SensorKind, unit: TemperatureUnit) -> String {
         switch kind {
         case .temperature: temperature(value, unit: unit)
-        case .voltage: String(format: "%.3f V", value)
-        case .current: String(format: "%.3f A", value)
-        case .power: String(format: "%.1f W", value)
+        case .voltage: Format.decimal("%.3f V", value)
+        case .current: Format.decimal("%.3f A", value)
+        case .power: Format.decimal("%.1f W", value)
+        }
+    }
+}
+
+extension ProcessInfo.ThermalState {
+    var title: String {
+        switch self {
+        case .nominal: String(localized: "Normal")
+        case .fair: String(localized: "Warm")
+        case .serious: String(localized: "Hot, slowed down")
+        case .critical: String(localized: "Critical, slowed down")
+        @unknown default: String(localized: "N/A")
         }
     }
 }

@@ -17,24 +17,76 @@ enum DebugSnapshots {
         // macOS may serve a cached icon for this bundle identifier; the catalog holds the one this build ships.
         if let icon = NSImage(named: "AppIcon") { NSApp.applicationIconImage = icon }
         if arguments.contains("--accent") { settings.stored.accent = .blue }
+        // `--only fans,tweaks` limits the run to some pages and panels.
+        var only: Set<String>?
+        if let flag = arguments.firstIndex(of: "--only"), arguments.indices.contains(flag + 1) {
+            only = Set(arguments[flag + 1].split(separator: ",").map(String.init))
+        }
         Task {
             try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            for appearanceName in [NSAppearance.Name.darkAqua, .aqua] {
-                NSApp.appearance = NSAppearance(named: appearanceName)
-                let suffix = appearanceName == .darkAqua ? "dark" : "light"
-                for section in WindowSection.allCases where context.isAvailable(section) {
-                    context.section = section
-                    await renderWindow(context: context, to: directory.appendingPathComponent("\(section.rawValue)-\(suffix).png"))
-                }
-                for module in Module.allCases + [nil] as [Module?] {
-                    let name = module?.rawValue ?? "overview"
-                    let view = PanelRoot(context: context, module: module)
-                        .background(Color(nsColor: .windowBackgroundColor))
-                    await render(view, size: nil, to: directory.appendingPathComponent("panel-\(name)-\(suffix).png"))
-                }
-                renderWidgets(to: directory.appendingPathComponent("module-styles-\(suffix).png"))
-            }
+            await renderAll(context: context, only: only, to: directory)
             NSApp.terminate(nil)
+        }
+    }
+
+    /// Everything is on screen, far outside it, at the same time, so all of it gets its samples in one wait.
+    private static func renderAll(context: AppContext, only: Set<String>?, to directory: URL) async {
+        var shots: [(window: NSWindow, view: NSView, fits: Bool, url: URL)] = []
+        for (name, suffix) in [(NSAppearance.Name.darkAqua, "dark"), (.aqua, "light")] {
+            let appearance = NSAppearance(named: name)
+            for section in WindowSection.allCases where context.isAvailable(section) && only?.contains(section.rawValue) ?? true {
+                // Its own context, because the page on show is part of it.
+                let own = AppContext(settings: context.settings, store: context.store, control: context.control, updates: context.updates, tweaks: context.tweaks)
+                own.section = section
+                let controller = NSHostingController(rootView: RootView(context: own))
+                controller.sceneBridgingOptions = [.toolbars]
+                controller.sizingOptions = []
+                let window = NSWindow(contentViewController: controller)
+                window.title = section.title
+                window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+                window.toolbarStyle = .unified
+                // `--tall` shows long pages whole, such as the curve editor at the bottom of Fans.
+                window.setContentSize(NSSize(width: 1080, height: CommandLine.arguments.contains("--tall") ? 1500 : 740))
+                window.appearance = appearance
+                shots.append((window, window.contentView?.superview ?? controller.view, false, directory.appendingPathComponent("\(section.rawValue)-\(suffix).png")))
+            }
+            // Long pages without the window around them, because a titled window cannot be taller than the screen.
+            for (title, page, height) in [
+                ("long-tweaks", AnyView(TweaksPage(context: context)), 2700.0), ("long-fans", AnyView(FansPage(context: context)), 1700.0)
+            ] where only?.contains(title) ?? false {
+                let host = NSHostingView(rootView: page.environment(\.dataTint, context.dataTint).background(Color(nsColor: .windowBackgroundColor)))
+                let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 860, height: height), styleMask: [.borderless], backing: .buffered, defer: false)
+                window.contentView = host
+                window.appearance = appearance
+                shots.append((window, host, false, directory.appendingPathComponent("\(title)-\(suffix).png")))
+            }
+            for module in Module.allCases + [nil] as [Module?] {
+                let title = module?.rawValue ?? "overview"
+                guard only?.contains("panel-\(title)") ?? true else { continue }
+                let host = NSHostingView(rootView: PanelRoot(context: context, module: module).background(Color(nsColor: .windowBackgroundColor)))
+                let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1040, height: 720), styleMask: [.borderless], backing: .buffered, defer: false)
+                window.contentView = host
+                window.appearance = appearance
+                shots.append((window, host, true, directory.appendingPathComponent("panel-\(title)-\(suffix).png")))
+            }
+            if only == nil { renderWidgets(to: directory.appendingPathComponent("module-styles-\(suffix).png")) }
+        }
+        for shot in shots {
+            shot.window.isReleasedWhenClosed = false
+            shot.window.orderBack(nil)
+            shot.window.setFrameOrigin(NSPoint(x: -4000, y: -4000))
+        }
+        // Pages sample every 2 s and load figures need two samples, so graphs have a few points after this.
+        try? await Task.sleep(for: .seconds(12))
+        for shot in shots {
+            guard shot.fits else { continue }
+            shot.window.setContentSize(shot.view.fittingSize)
+            shot.view.layoutSubtreeIfNeeded()
+        }
+        try? await Task.sleep(for: .milliseconds(300))
+        for shot in shots {
+            write(shot.view, to: shot.url)
+            shot.window.orderOut(nil)
         }
     }
 
@@ -97,44 +149,6 @@ enum DebugSnapshots {
         NSApp.windows.first { $0.title == context.section.title }?.close()
         await measure("reclosed")
         NSApp.terminate(nil)
-    }
-
-    /// The real window, toolbar included, captured from its frame view.
-    private static func renderWindow(context: AppContext, to url: URL) async {
-        let controller = NSHostingController(rootView: RootView(context: context))
-        controller.sceneBridgingOptions = [.toolbars]
-        let window = NSWindow(contentViewController: controller)
-        window.title = context.section.title
-        window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
-        window.toolbarStyle = .unified
-        window.isReleasedWhenClosed = false
-        // `--tall` shows long pages whole, such as the curve editor at the bottom of Fans.
-        window.setContentSize(NSSize(width: 1080, height: CommandLine.arguments.contains("--tall") ? 1500 : 740))
-        window.setFrameOrigin(NSPoint(x: -4000, y: -4000))
-        window.orderBack(nil)
-        // Pages sample every 2 s, and load figures need two samples, so 4 s could still show a dash.
-        try? await Task.sleep(for: .seconds(6))
-        write(window.contentView?.superview ?? controller.view, to: url)
-        window.orderOut(nil)
-        window.contentViewController = nil
-    }
-
-    private static func render(_ view: some View, size: CGSize?, to url: URL) async {
-        let host = NSHostingView(rootView: view)
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1040, height: 720), styleMask: [.borderless], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = host
-        window.orderBack(nil)
-        window.setFrameOrigin(NSPoint(x: -4000, y: -4000))
-        // Long enough for several samples, so graphs and rates have data.
-        try? await Task.sleep(for: .seconds(4))
-        let fitted = size ?? host.fittingSize
-        window.setContentSize(fitted)
-        host.layoutSubtreeIfNeeded()
-        try? await Task.sleep(for: .milliseconds(200))
-        write(host, to: url)
-        window.orderOut(nil)
-        window.contentView = nil
     }
 
     private static func renderWidgets(to url: URL) {

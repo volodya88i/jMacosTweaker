@@ -36,20 +36,31 @@ struct PerformancePage: View {
     }
 }
 
+/// A module's colored icon and name.
+private struct SubjectLabel: View {
+    let module: Module
+
+    var body: some View {
+        HStack(spacing: 7) {
+            SettingsIcon(symbol: module.symbol, color: module.tint, size: 18)
+            Text(module.title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
 /// Header of a detail card: icon, title and the big figure on the right.
 private struct DetailHeader: View {
-    let symbol: String
-    let title: String
+    let module: Module
     let value: String
     var unit = "%"
     var level = ValueLevel.normal
     var compact = false
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline) {
-            Label(title, systemImage: symbol)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.secondary)
+        HStack(alignment: .center) {
+            SubjectLabel(module: module)
             Spacer()
             BigValue(value: value, unit: unit, size: compact ? 24 : 28, color: LevelColor.color(level, fallback: .primary))
         }
@@ -65,7 +76,7 @@ struct CPUDetail: View {
     var body: some View {
         let current = model.current
         VStack(alignment: .leading, spacing: 10) {
-            DetailHeader(symbol: "cpu", title: String(localized: "CPU"), value: wholePercent(current?.usage), compact: compact)
+            DetailHeader(module: .cpu, value: wholePercent(current?.usage), compact: compact)
             Sparkline(history: model.history, height: compact ? 30 : 40)
             if let current {
                 CoreBars(cores: current.cores, compact: compact)
@@ -84,6 +95,17 @@ struct CPUDetail: View {
         }
         if let usage = current.clusterUsage(.efficiency) {
             items.append(.init(title: String(localized: "Efficiency cores"), value: clusterText(usage, frequency.current?.efficiencyMHz)))
+        }
+        // Room is short in the popover, and these change slowly.
+        if !compact {
+            let load = SystemFacts.loadAverage()
+            if load.count == 3 {
+                items.append(.init(title: String(localized: "Load average"), value: load.map { Format.decimal("%.1f", $0) }.joined(separator: " · ")))
+            }
+            items.append(.init(title: String(localized: "Thermal state"), value: ProcessInfo.processInfo.thermalState.title))
+            if let uptime = SystemFacts.uptime() {
+                items.append(.init(title: String(localized: "Since restart"), value: Format.longDuration(uptime)))
+            }
         }
         return items
     }
@@ -202,7 +224,7 @@ struct MemoryDetail: View {
         default: .normal
         }
         VStack(alignment: .leading, spacing: 10) {
-            DetailHeader(symbol: "memorychip", title: String(localized: "Memory"), value: wholePercent(current?.usage), level: level, compact: compact)
+            DetailHeader(module: .memory, value: wholePercent(current?.usage), level: level, compact: compact)
             if let current {
                 let parts = Self.parts(current)
                 StackedBar(parts: parts, total: Double(current.total), height: compact ? 8 : 10)
@@ -246,7 +268,7 @@ struct GPUDetail: View {
     var body: some View {
         let current = model.current
         VStack(alignment: .leading, spacing: 10) {
-            DetailHeader(symbol: "square.stack.3d.up", title: String(localized: "GPU"), value: wholePercent(current?.device), compact: compact)
+            DetailHeader(module: .gpu, value: wholePercent(current?.device), compact: compact)
             Sparkline(history: model.history, height: compact ? 30 : 40)
             InfoRows(items: rows(current))
         }
@@ -273,10 +295,8 @@ struct ThroughputDetail: View {
     var body: some View {
         let isNetwork = kind == .network
         VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline) {
-                Label(isNetwork ? String(localized: "Network") : String(localized: "Disk"), systemImage: isNetwork ? "network" : "internaldrive")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
+            HStack(alignment: .center) {
+                SubjectLabel(module: isNetwork ? .network : .disk)
                 Spacer()
                 Text(model.current.map { Format.rate($0.total) } ?? "–")
                     .font(.system(size: compact ? 18 : 20, weight: .semibold))
@@ -306,9 +326,11 @@ struct ProcessList: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label(metric == .cpu ? String(localized: "Top Processes by CPU") : String(localized: "Top Processes by Memory"), systemImage: "list.bullet")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.secondary)
+            CardHeader(
+                symbol: "list.bullet",
+                title: metric == .cpu ? String(localized: "Top Processes by CPU") : String(localized: "Top Processes by Memory"),
+                tint: metric == .cpu ? Module.cpu.tint : Module.memory.tint
+            )
             if rows.isEmpty {
                 Text("Measuring…").foregroundStyle(.secondary)
             } else {

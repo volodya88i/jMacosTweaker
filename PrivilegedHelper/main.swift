@@ -20,6 +20,9 @@ guard geteuid() == 0 else {
     exit(EX_NOPERM)
 }
 
+// Files this process creates are for root alone from the first byte, not only after a later chmod.
+umask(0o077)
+
 guard let port = try? RawSMCPort() else {
     // No SMC, for example in a VM. Nothing here can be controlled, and launchd must not restart it in a loop.
     logger.error("AppleSMC is not available. Exiting.")

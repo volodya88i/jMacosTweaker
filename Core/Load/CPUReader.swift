@@ -65,11 +65,14 @@ public final class CPUReader: CPUReading, @unchecked Sendable {
         }
     }
 
+    /// Every call to `mach_host_self()` adds a reference to a port that is never given back, so it is asked for once.
+    static let host = mach_host_self()
+
     private static func readTicks() -> [CPUTicks]? {
         var count: natural_t = 0
         var info: processor_info_array_t?
         var infoCount: mach_msg_type_number_t = 0
-        let status = host_processor_info(mach_host_self(), PROCESSOR_CPU_LOAD_INFO, &count, &info, &infoCount)
+        let status = host_processor_info(host, PROCESSOR_CPU_LOAD_INFO, &count, &info, &infoCount)
         guard status == KERN_SUCCESS, let info else { return nil }
         defer {
             vm_deallocate(

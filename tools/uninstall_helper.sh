@@ -13,6 +13,12 @@ SUPPORT="/Library/Application Support/jMacosTweaker"
 
 if launchctl print "system/$LABEL" > /dev/null 2>&1; then
     launchctl bootout "system/$LABEL" || true
+    # The daemon hands fans and charging back as it exits. Without waiting for that, the record below was still there
+    # and the warning about it was false.
+    for _ in $(seq 1 20); do
+        launchctl print "system/$LABEL" > /dev/null 2>&1 || break
+        sleep 0.5
+    done
 fi
 
 if [ -f "$SUPPORT/restore-journal.json" ]; then

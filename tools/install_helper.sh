@@ -1,7 +1,7 @@
 #!/bin/bash
 # Installs the app and its privileged helper. Run it yourself with sudo; the app never asks for your password.
 #
-#   sudo tools/install_helper.sh <path to jMacosTweaker.app> [--allow-unverified-control]
+#   sudo tools/install_helper.sh <path to jMacosTweaker.app> [--allow-unverified-control] [--expect-cdhash <hash>]
 #
 # Installs:
 #   /Applications/jMacosTweaker.app                              owned by root, so its identity can be trusted
@@ -14,6 +14,9 @@
 #
 # --allow-unverified-control lets the helper write fan and charge keys on a Mac and macOS version where that has not
 # been verified. Only use it for a deliberate on-device test.
+#
+# --expect-cdhash refuses any app but the one with this code hash. The app passes its own, so what gets installed is the
+# build that is running, even if its folder is changed while macOS waits for the password.
 #
 # Everything that decides trust is checked on a root-owned copy, never on the source. The source is usually in a folder
 # the user can write to, so another process could swap it between a check and the copy.
@@ -30,10 +33,19 @@ SUPPORT="/Library/Application Support/jMacosTweaker"
 die() { echo "error: $*" >&2; exit 1; }
 
 [ "$(id -u)" -eq 0 ] || die "run this with sudo"
-[ $# -ge 1 ] || die "usage: sudo $0 <path to jMacosTweaker.app> [--allow-unverified-control]"
+[ $# -ge 1 ] || die "usage: sudo $0 <path to jMacosTweaker.app> [--allow-unverified-control] [--expect-cdhash <hash>]"
 APP_SOURCE="${1%/}"
+shift
 ALLOW_UNVERIFIED=0
-[ "${2:-}" = "--allow-unverified-control" ] && ALLOW_UNVERIFIED=1
+EXPECTED_CDHASH=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --allow-unverified-control) ALLOW_UNVERIFIED=1 ;;
+        --expect-cdhash) [ $# -ge 2 ] || die "--expect-cdhash needs a value"; EXPECTED_CDHASH="$2"; shift ;;
+        *) die "unknown option: $1" ;;
+    esac
+    shift
+done
 [ -d "$APP_SOURCE" ] || die "app not found: $APP_SOURCE"
 
 # A private, root-only staging folder. Nothing in it can change after the copy.
@@ -65,6 +77,9 @@ if grep -q "get-task-allow" <<< "$ENTITLEMENTS"; then
 fi
 CDHASH="$(sed -n 's/^CDHash=//p' <<< "$(codesign -dvvv "$STAGED" 2>&1)" | sed -n 1p)"
 [[ "$CDHASH" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] || die "could not read the app's code hash"
+if [ -n "$EXPECTED_CDHASH" ] && [ "$CDHASH" != "$EXPECTED_CDHASH" ]; then
+    die "this is not the build that asked to be installed. It changed on disk. Download the app again."
+fi
 
 if launchctl print "system/$LABEL" > /dev/null 2>&1; then
     # The daemon hands everything back to the system on SIGTERM.

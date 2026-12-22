@@ -46,7 +46,7 @@ enum WidgetEvaluator {
             }
         case .power:
             if let watts = store.battery.flow?.systemWatts {
-                fill(&result, raw: watts, fraction: nil, text: String(format: "%.0f W", watts))
+                fill(&result, raw: watts, fraction: nil, text: Format.decimal("%.0f W", watts))
             }
         case .network:
             if let total = store.network.current?.total {

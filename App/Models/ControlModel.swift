@@ -23,6 +23,8 @@ final class ControlModel {
     @ObservationIgnored private var pendingProtection: Task<Void, Never>?
     @ObservationIgnored private var pendingCharge: Task<Void, Never>?
     @ObservationIgnored private var startWatch: Task<Void, Never>?
+    @ObservationIgnored private var connecting: Task<Void, Never>?
+    @ObservationIgnored private var recentReconnects: [Date] = []
     /// Created only on Macs with a battery.
     @ObservationIgnored private lazy var nativeChargeClient: NativeChargeLimitClient? =
         store.availability.hasBattery ? NativeChargeLimitClient() : nil
@@ -36,14 +38,57 @@ final class ControlModel {
     var settingsChargeSnapshot: ChargeRequest { settings.stored.charge }
 
     func start() {
-        Task {
-            await refresh()
-            // Fans never stay manual across an app restart unless asked again. The saved choice is re-sent here.
-            if helper.state == .running, settings.stored.fan.preset != .system {
-                await sendFans()
+        helper.onInterruption = { [weak self] in self?.helperRestarted() }
+        connect()
+        settingsChanged()
+    }
+
+    /// Seconds between tries. After a restart of the Mac the helper can need a minute or two before it answers, and one
+    /// try at launch left the saved fan mode shown as selected while macOS kept control.
+    private static let connectDelays: [Double] = [0, 2, 5, 10, 15, 30, 30, 60, 60, 60]
+
+    /// Finds the helper, waiting for it if it is only slow, and asks again for the saved fan mode. Fans never stay manual
+    /// across a restart of the app or the helper by themselves.
+    private func connect() {
+        connecting?.cancel()
+        connecting = Task {
+            for delay in Self.connectDelays {
+                if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
+                guard !Task.isCancelled else { return }
+                await refresh()
+                switch helper.state {
+                case .running:
+                    // Also when the helper still holds a request, from an app that quit seconds ago: sending one is what
+                    // starts the heartbeat, and without that the helper would hand the fans back 20 s later.
+                    if wantsFanControl || holdsFanRequest { await sendFans() }
+                    return
+                case .checking, .notResponding:
+                    continue
+                case .notInstalled, .needsRepin, .notInstalledCopy, .outdated:
+                    return
+                }
             }
         }
-        settingsChanged()
+    }
+
+    /// The helper crashed or was replaced. A helper that keeps restarting is left alone, with fans under macOS control.
+    private func helperRestarted() {
+        let now = Date()
+        recentReconnects = recentReconnects.filter { now.timeIntervalSince($0) < 600 } + [now]
+        guard recentReconnects.count <= 3 else {
+            Task { await helper.refresh() }
+            return
+        }
+        connect()
+    }
+
+    /// Any fan set to something other than Auto, linked or not.
+    private var wantsFanControl: Bool {
+        buildFanRequest().policies.values.contains { $0 != .system }
+    }
+
+    private var holdsFanRequest: Bool {
+        helper.status?.fanRequest?.policies.values.contains { $0 != .system } ?? false
     }
 
     func refresh() async {
@@ -118,16 +163,21 @@ final class ControlModel {
                 installer.relaunchInstalledCopy()
                 return
             }
-            await helper.refresh()
-            await refresh()
+            // A new helper starts with nothing under control, so the saved fan mode is asked for again.
+            recentReconnects = []
+            connect()
         }
     }
 
-    /// Hands fans and charging back first, then removes the helper.
+    /// The helper hands fans and charging back as it exits. The saved choices change only once it is really gone, so
+    /// cancelling the password dialog changes nothing.
     func removeHelper() {
-        restoreDefaults()
         Task {
             guard await installer.run(.uninstall) else { return }
+            connecting?.cancel()
+            settings.stored.fan.preset = .system
+            settings.stored.fan.perFan = [:]
+            settings.stored.charge = .off
             await helper.refresh()
         }
     }
@@ -302,6 +352,12 @@ final class ControlModel {
         var fresh = AppSettings.Stored()
         fresh.hasCompletedOnboarding = true
         settings.stored = fresh
+    }
+
+    /// A new choice for the source in use now applies now, not at the next plug or unplug.
+    func powerChoiceChanged() {
+        lastExternal = nil
+        powerSourceChanged()
     }
 
     /// Follows the adapter when the option is on.

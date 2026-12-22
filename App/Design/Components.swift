@@ -23,14 +23,20 @@ struct Card<Content: View>: View {
 struct CardHeader<Accessory: View>: View {
     let symbol: String
     let title: String
+    /// The color of what the card is about, the same in every place it appears. Without one the icon is plain.
+    var tint: Color?
     @ViewBuilder let accessory: Accessory
 
     var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: symbol)
-                .imageScale(.small)
-                .foregroundStyle(.secondary)
-                .frame(width: 16)
+        HStack(spacing: 7) {
+            if let tint {
+                SettingsIcon(symbol: symbol, color: tint, size: 18)
+            } else {
+                Image(systemName: symbol)
+                    .imageScale(.small)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 16)
+            }
             Text(title)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.secondary)
@@ -46,8 +52,8 @@ struct CardHeader<Accessory: View>: View {
 }
 
 extension CardHeader where Accessory == EmptyView {
-    init(symbol: String, title: String) {
-        self.init(symbol: symbol, title: title) { EmptyView() }
+    init(symbol: String, title: String, tint: Color? = nil) {
+        self.init(symbol: symbol, title: title, tint: tint) { EmptyView() }
     }
 }
 
@@ -123,6 +129,25 @@ struct InfoRow: View {
         }
         .frame(minHeight: 22)
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// A switch at the right edge with its title on the left, as in System Settings. Outside a form, a plain toggle puts the
+/// switch right after its text.
+struct SwitchRow: View {
+    let title: String
+    @Binding var isOn: Bool
+
+    var body: some View {
+        HStack {
+            Text(title)
+            Spacer(minLength: 12)
+            Toggle(title, isOn: $isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+        }
+        .frame(minHeight: 22)
     }
 }
 
@@ -358,7 +383,7 @@ struct InlineNotice: View {
     }
 }
 
-/// A Terminal command the user can select or copy. The app never runs privileged commands itself.
+/// A Terminal command the user can select or copy.
 struct CommandLineView: View {
     let command: String
     @State private var copied = false

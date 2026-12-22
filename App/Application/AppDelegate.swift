@@ -22,7 +22,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private lazy var store = MonitorStore(readers: HardwareFactory.makeReaders())
     private lazy var control = ControlModel(settings: settings, store: store)
     private lazy var updates = UpdateChecker(settings: settings, defaults: AppDelegate.settingsDefaults)
-    private lazy var context = AppContext(settings: settings, store: store, control: control, updates: updates)
+    private lazy var tweaks = TweaksModel(control: control, defaults: AppDelegate.settingsDefaults)
+    private lazy var context = AppContext(settings: settings, store: store, control: control, updates: updates, tweaks: tweaks)
     private lazy var alerts = AlertManager(settings: settings, store: store)
     private let panels = PanelController()
     private var menuBar: MenuBarController?
@@ -54,6 +55,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         alerts.settingsChanged()
         updates.settingsChanged()
         control.start()
+        tweaks.efficiency.restart()
         trackSettings()
         installSystemObservers()
         if !settings.stored.hasCompletedOnboarding, !CommandLine.arguments.contains("--snapshots") {
@@ -103,6 +105,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
 
+    /// The helper takes care of fans and charging itself. Apps on the efficiency cores would stay there until they quit.
+    func applicationWillTerminate(_ notification: Notification) {
+        tweaks.efficiency.releaseAll()
+    }
+
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
 
     /// Re-arms after each change, so settings edits update the menu bar without any polling.
@@ -122,12 +129,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// Runs after every settings change, so it must not set the same appearance again: that redraws every window.
     private func applyAppearance() {
-        switch settings.stored.appearance {
-        case .system: NSApp.appearance = nil
-        case .dark: NSApp.appearance = NSAppearance(named: .darkAqua)
-        case .light: NSApp.appearance = NSAppearance(named: .aqua)
+        let wanted: NSAppearance.Name? = switch settings.stored.appearance {
+        case .system: nil
+        case .dark: .darkAqua
+        case .light: .aqua
         }
+        guard NSApp.appearance?.name != wanted else { return }
+        NSApp.appearance = wanted.flatMap(NSAppearance.init(named:))
     }
 
     private func openPanel(_ module: Module?, anchor: NSStatusBarButton) {

@@ -18,6 +18,8 @@ final class HelperDaemon: NSObject, NSXPCListenerDelegate, HelperXPC, @unchecked
     private static let messageSystemHasPoweredOn: natural_t = 0xE000_0300
 
     private let queue = DispatchQueue(label: "com.jmacostweaker.helper.control")
+    /// For `pmset`, a separate program that could take its time. Fans must never wait for it.
+    private let energyQueue = DispatchQueue(label: "com.jmacostweaker.helper.energy")
     private let core: ControlCore
     private let pin: PinnedClient?
     private let listener = NSXPCListener(machServiceName: helperMachServiceName)
@@ -66,11 +68,13 @@ final class HelperDaemon: NSObject, NSXPCListenerDelegate, HelperXPC, @unchecked
         connection.exportedObject = self
         let closed: @Sendable () -> Void = { [weak self] in self?.connectionClosed() }
         connection.invalidationHandler = closed
-        connection.resume()
+        // Counted before the connection can close. The other order let a connection that died at once be counted down
+        // first and up second, so the count never reached zero again and the app quitting went unnoticed.
         queue.async {
             self.connections += 1
             self.core.clientConnected(now: self.now)
         }
+        connection.resume()
         return true
     }
 
@@ -131,6 +135,22 @@ final class HelperDaemon: NSObject, NSXPCListenerDelegate, HelperXPC, @unchecked
             let result = self.core.applyCharge(decoded, now: self.now)
             self.rearm()
             reply(self.encodedReply(error: Self.message(result)))
+        }
+    }
+
+    /// Runs `/usr/bin/pmset` with arguments built from two closed enums. Nothing from the request reaches it as text.
+    func applyEnergy(_ request: Data, reply: @escaping @Sendable (Data?) -> Void) {
+        energyQueue.async {
+            var error: String?
+            if request.count <= Self.maxPayload, let decoded = try? JSONDecoder().decode(EnergyRequest.self, from: request) {
+                error = EnergyControl.apply(decoded, run: PowerTool.run)
+            } else {
+                error = "The request could not be read."
+            }
+            if let error { Self.logger.error("\(error, privacy: .public)") }
+            // The status in the reply belongs to the control queue.
+            let result = error
+            self.queue.async { reply(self.encodedReply(error: result)) }
         }
     }
 

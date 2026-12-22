@@ -14,7 +14,7 @@ public final class MemoryReader: MemoryReading, @unchecked Sendable {
         var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64>.stride / MemoryLayout<integer_t>.stride)
         let status = withUnsafeMutablePointer(to: &stats) {
             $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
-                host_statistics64(mach_host_self(), HOST_VM_INFO64, $0, &count)
+                host_statistics64(CPUReader.host, HOST_VM_INFO64, $0, &count)
             }
         }
         guard status == KERN_SUCCESS else { return nil }

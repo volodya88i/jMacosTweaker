@@ -26,21 +26,17 @@ struct DashboardPage: View {
                 if store.availability.hasBattery { PowerTile(model: store.battery) }
             }
             HStack(alignment: .top, spacing: 14) {
-                VStack(spacing: 14) {
-                    TemperatureCard(context: context)
-                    if store.availability.hasFans {
-                        Card {
-                            CardHeader(symbol: "fan", title: String(localized: "Fans")) {
-                                Text(context.control.helper.status?.fansUnderControl.isEmpty == false
-                                     ? context.settings.stored.fan.preset.title : String(localized: "Auto"))
-                            }
-                            FansGrid(context: context)
-                        }
+                TemperatureCard(context: context)
+                if store.availability.hasBattery { BatteryCard(context: context) }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            if store.availability.hasFans {
+                Card {
+                    CardHeader(symbol: "fan.fill", title: String(localized: "Fans"), tint: Module.fans.tint) {
+                        Text(context.control.helper.status?.fansUnderControl.isEmpty == false
+                             ? context.settings.stored.fan.preset.title : String(localized: "Auto"))
                     }
-                }
-                .frame(maxWidth: .infinity)
-                if store.availability.hasBattery {
-                    BatteryCard(context: context).frame(maxWidth: .infinity)
+                    FansGrid(context: context)
                 }
             }
         }
@@ -81,8 +77,7 @@ private struct CPUTile: View {
     var body: some View {
         let current = model.current
         MetricTile(
-            symbol: "cpu",
-            title: String(localized: "CPU"),
+            module: .cpu,
             value: wholePercent(current?.usage),
             detail: current.map { String(localized: "\(Int(($0.user * 100).rounded()))% user · \(Int(($0.system * 100).rounded()))% system") } ?? " ",
             history: model.history,
@@ -97,8 +92,7 @@ private struct GPUTile: View {
     var body: some View {
         let current = model.current
         MetricTile(
-            symbol: "square.stack.3d.up",
-            title: String(localized: "GPU"),
+            module: .gpu,
             value: wholePercent(current?.device),
             detail: current?.renderer.map { String(localized: "Renderer \(Int(($0 * 100).rounded()))%") } ?? " ",
             history: model.history,
@@ -118,8 +112,7 @@ private struct MemoryTile: View {
         default: .normal
         }
         MetricTile(
-            symbol: "memorychip",
-            title: String(localized: "Memory"),
+            module: .memory,
             value: wholePercent(current?.usage),
             detail: current.map { String(localized: "\(Format.gigabytes($0.used)) of \(Format.gigabytes($0.total)) GB · \($0.pressure.title)") } ?? " ",
             history: model.history,
@@ -135,9 +128,8 @@ private struct PowerTile: View {
     var body: some View {
         let watts = model.flow?.systemWatts
         MetricTile(
-            symbol: "bolt",
-            title: String(localized: "Power"),
-            value: watts.map { String(format: "%.1f", $0) } ?? "–",
+            module: .power,
+            value: watts.map { Format.decimal("%.1f", $0) } ?? "–",
             unit: "W",
             detail: String(localized: "System load"),
             history: model.powerHistory,

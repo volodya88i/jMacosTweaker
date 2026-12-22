@@ -16,7 +16,7 @@ struct BatteryPage: View {
                         ChargeLimitSection(context: context, battery: battery)
                         ChargePauseCard(context: context)
                         Card {
-                            CardHeader(symbol: "bolt", title: String(localized: "Power")) {
+                            CardHeader(symbol: "bolt.fill", title: String(localized: "Power"), tint: Module.power.tint) {
                                 if let watts = model.flow?.systemWatts { Text("System \(Format.watts(watts))") }
                             }
                             PowerFlowView(flow: model.flow ?? battery.flow)
@@ -27,12 +27,12 @@ struct BatteryPage: View {
                     .frame(maxWidth: .infinity)
                     VStack(spacing: 14) {
                         Card {
-                            CardHeader(symbol: "heart", title: String(localized: "Condition"))
+                            CardHeader(symbol: "heart.fill", title: String(localized: "Condition"), tint: .pink)
                             InfoRows(items: details(battery))
                         }
                         if let adapter = battery.adapter {
                             Card {
-                                CardHeader(symbol: "powerplug", title: String(localized: "Power Adapter"))
+                                CardHeader(symbol: "powerplug.fill", title: String(localized: "Power Adapter"), tint: .gray)
                                 InfoRows(items: adapterRows(adapter))
                             }
                         }
@@ -55,16 +55,16 @@ struct BatteryPage: View {
             .init(title: String(localized: "Capacity vs design"), value: battery.health.map(Format.percent) ?? String(localized: "N/A"), color: healthColor),
             .init(title: String(localized: "Cycles"), value: battery.cycleCount.map { "\($0)" } ?? String(localized: "N/A")),
             .init(title: String(localized: "Temperature"), value: Format.temperature(battery.temperature, unit: context.unit)),
-            .init(title: String(localized: "Voltage"), value: battery.voltage.map { String(format: "%.2f V", $0) } ?? String(localized: "N/A")),
-            .init(title: String(localized: "Current"), value: battery.amperage.map { String(format: "%.2f A", $0) } ?? String(localized: "N/A"))
+            .init(title: String(localized: "Voltage"), value: battery.voltage.map { Format.decimal("%.2f V", $0) } ?? String(localized: "N/A")),
+            .init(title: String(localized: "Current"), value: battery.amperage.map { Format.decimal("%.2f A", $0) } ?? String(localized: "N/A"))
         ]
     }
 
     private func adapterRows(_ adapter: AdapterInfo) -> [InfoRows.Item] {
         var rows: [InfoRows.Item] = []
         if let name = adapter.name { rows.append(.init(title: String(localized: "Name"), value: name)) }
-        if let watts = adapter.ratedWatts { rows.append(.init(title: String(localized: "Rated"), value: String(format: "%.0f W", watts))) }
-        if let volts = adapter.voltage { rows.append(.init(title: String(localized: "Voltage"), value: String(format: "%.1f V", volts))) }
+        if let watts = adapter.ratedWatts { rows.append(.init(title: String(localized: "Rated"), value: Format.decimal("%.0f W", watts))) }
+        if let volts = adapter.voltage { rows.append(.init(title: String(localized: "Voltage"), value: Format.decimal("%.1f V", volts))) }
         return rows
     }
 }

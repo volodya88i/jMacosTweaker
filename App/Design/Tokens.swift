@@ -70,3 +70,20 @@ enum LevelColor {
         return .normal
     }
 }
+
+extension Module {
+    /// One color per subject, the same in the sidebar, on cards, in popovers and on the Menu Bar page.
+    var tint: Color {
+        switch self {
+        case .cpu: .blue
+        case .memory: .mint
+        case .gpu: .purple
+        case .temperature: .red
+        case .fans: .cyan
+        case .battery: .green
+        case .power: .orange
+        case .network: .indigo
+        case .disk: .gray
+        }
+    }
+}

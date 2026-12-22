@@ -155,10 +155,13 @@ final class SensorsModel {
     var temperatureHistory = History(capacity: 120, filler: 0)
     /// Per-area histories for the temperature chart. NaN marks a sample where that area had no reading.
     var areaHistory: [TemperatureArea: History] = [:]
+    /// When each summary was taken, in step with the newest entries of `areaHistory`.
+    var summaryTimes = RingBuffer<TimeInterval>(capacity: 120, filler: 0)
     var curated: [CuratedSensor] = []
 
     func recordSummary(_ summary: TemperatureSummary) {
         self.summary = summary
+        summaryTimes.append(Date().timeIntervalSinceReferenceDate)
         if let hottest = summary.hottest { temperatureHistory.append(Float(hottest)) }
         for area in TemperatureArea.allCases {
             let value = area.value(in: summary).map(Float.init) ?? .nan
