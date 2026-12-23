@@ -255,6 +255,25 @@ final class FailSafeTests: XCTestCase {
         XCTAssertNotNil(core.lastError)
     }
 
+    /// Idle performance cores stop reporting. A curve that follows them goes on with the CPU average.
+    func testPoweredDownPerformanceCoresKeepTheCurve() {
+        let port = MockPort()
+        let inputs = MockInputs()
+        inputs.performance = 60
+        let core = makeCore(port: port, inputs: inputs)
+        core.clientConnected(now: 0)
+        let curve = FanPolicy.curve(balancedCurve)
+        _ = core.applyFans(FanRequest(policies: [0: curve, 1: curve], sensor: .performanceAverage), now: 0)
+        XCTAssertEqual(port.value(FanKeys.mode(0)), 1)
+        inputs.performance = nil
+        for second in 1...12 {
+            core.heartbeat(now: Double(second))
+            core.tick(now: Double(second))
+        }
+        XCTAssertEqual(port.value(FanKeys.mode(0)), 1)
+        XCTAssertNil(core.lastError)
+    }
+
     /// Constant needs no control sensor, but the supervisor still needs temperatures to protect anything.
     func testConstantSpeedReturnsToSystemWhenTemperaturesVanish() {
         let port = MockPort()

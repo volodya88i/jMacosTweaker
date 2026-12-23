@@ -8,24 +8,21 @@ struct PerformancePage: View {
 
     var body: some View {
         PageScroll {
-            HStack(alignment: .top, spacing: 14) {
+            EvenGrid(minimum: 250) {
                 Card(fillsHeight: true) { CPUDetail(model: store.cpu, frequency: store.frequency) }
                 Card(fillsHeight: true) { MemoryDetail(model: store.memory) }
             }
-            .fixedSize(horizontal: false, vertical: true)
-            HStack(alignment: .top, spacing: 14) {
+            EvenGrid(minimum: 170) {
                 if store.availability.hasGPU {
                     Card(fillsHeight: true) { GPUDetail(model: store.gpu, frequency: store.frequency) }
                 }
                 Card(fillsHeight: true) { ThroughputDetail(kind: .network, model: store.network) }
                 Card(fillsHeight: true) { ThroughputDetail(kind: .disk, model: store.disk) }
             }
-            .fixedSize(horizontal: false, vertical: true)
-            HStack(alignment: .top, spacing: 14) {
+            EvenGrid(minimum: 220) {
                 Card(fillsHeight: true) { ProcessList(model: store.processes, metric: .cpu) }
                 Card(fillsHeight: true) { ProcessList(model: store.processes, metric: .memory) }
             }
-            .fixedSize(horizontal: false, vertical: true)
             Text("Processes of other users and of the system need root to read, so only your own are listed.")
                 .font(.caption)
                 .foregroundStyle(.secondary)

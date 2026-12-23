@@ -99,7 +99,7 @@ public final class SMCConnection: SMCReading, @unchecked Sendable {
         return SMCRawValue(info: info, bytes: bytes)
     }
 
-    private func call(_ input: SMCKeyData, key: String) throws(SMCError) -> SMCKeyData {
+    private func call(_ input: SMCKeyData, key: @autoclosure () -> String) throws(SMCError) -> SMCKeyData {
         var input = input
         var output = SMCKeyData()
         var size = MemoryLayout<SMCKeyData>.stride
@@ -107,7 +107,7 @@ public final class SMCConnection: SMCReading, @unchecked Sendable {
             connection, SMCKeyData.kernelSelector, &input, MemoryLayout<SMCKeyData>.stride, &output, &size
         )
         guard status == KERN_SUCCESS else { throw .callFailed(status) }
-        if output.result == SMCKeyData.resultKeyNotFound { throw .keyNotFound(key) }
+        if output.result == SMCKeyData.resultKeyNotFound { throw .keyNotFound(key()) }
         guard output.result == 0 else { throw .smcResult(output.result) }
         return output
     }

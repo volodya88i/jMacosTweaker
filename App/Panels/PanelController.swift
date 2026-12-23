@@ -11,7 +11,7 @@ final class PanelController: NSObject, NSPopoverDelegate {
     /// Without this, that same click would open it again at once.
     private var lastClose: (module: Module?, time: TimeInterval)?
 
-    func toggle<Content: View>(module: Module?, anchor: NSStatusBarButton, @ViewBuilder content: () -> Content) {
+    func toggle<Content: View>(module: Module?, anchor: NSView, solid: Bool, @ViewBuilder content: () -> Content) {
         let now = ProcessInfo.processInfo.systemUptime
         if let popover, popover.isShown {
             let same = openModule == module
@@ -21,14 +21,16 @@ final class PanelController: NSObject, NSPopoverDelegate {
             self.lastClose = nil
             return
         }
-        open(module: module, anchor: anchor, content: content())
+        open(module: module, anchor: anchor, solid: solid, content: content())
     }
 
-    private func open(module: Module?, anchor: NSStatusBarButton, content: some View) {
+    private func open(module: Module?, anchor: NSView, solid: Bool, content: some View) {
         let controller = NSHostingController(rootView: content)
         controller.sizingOptions = [.preferredContentSize]
         let popover = NSPopover()
         popover.contentViewController = controller
+        // A solid page color reaches into the arrow. Without one the popover keeps the system material.
+        popover.hasFullSizeContent = solid
         popover.behavior = .transient
         popover.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         popover.delegate = self

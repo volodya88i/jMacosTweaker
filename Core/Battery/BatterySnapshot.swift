@@ -96,5 +96,4 @@ public extension PowerFlow {
 public protocol BatteryReading: Sendable {
     /// Nil on Macs with no battery.
     func sample() -> BatterySnapshot?
-    var isPresent: Bool { get }
 }

@@ -19,17 +19,16 @@ struct DashboardPage: View {
     var body: some View {
         PageScroll {
             StatusCard(context: context)
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 14)], spacing: 14) {
+            EvenGrid(minimum: 170) {
                 CPUTile(model: store.cpu)
                 if store.availability.hasGPU { GPUTile(model: store.gpu) }
                 MemoryTile(model: store.memory)
                 if store.availability.hasBattery { PowerTile(model: store.battery) }
             }
-            HStack(alignment: .top, spacing: 14) {
+            EvenGrid(minimum: 220) {
                 TemperatureCard(context: context)
                 if store.availability.hasBattery { BatteryCard(context: context) }
             }
-            .fixedSize(horizontal: false, vertical: true)
             if store.availability.hasFans {
                 Card {
                     CardHeader(symbol: "fan.fill", title: String(localized: "Fans"), tint: Module.fans.tint) {
@@ -52,7 +51,7 @@ struct StatusCard: View {
 
     var body: some View {
         let status = SystemStatus.line(store: context.store, unit: context.unit)
-        let details = context.control.statusDetails()
+        let details = context.statusDetails()
         Card {
             HStack(spacing: 12) {
                 Image(systemName: status.level == .normal ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")

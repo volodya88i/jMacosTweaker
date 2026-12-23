@@ -480,3 +480,77 @@ final class ReleaseCheckTests: XCTestCase {
         XCTAssertNil(ReleaseCheck.parse(Data(repeating: 32, count: ReleaseCheck.maximumResponseSize + 1)))
     }
 }
+
+final class GridMathTests: XCTestCase {
+    func testTilesNeverLeaveALoneOneBehind() {
+        XCTAssertEqual(GridMath.rows(count: 4, fitting: 7), [0..<4])
+        XCTAssertEqual(GridMath.rows(count: 4, fitting: 3), [0..<2, 2..<4])
+        XCTAssertEqual(GridMath.rows(count: 4, fitting: 1), [0..<1, 1..<2, 2..<3, 3..<4])
+    }
+
+    func testTilesThatCannotSplitEvenlyLeaveAShortLastRow() {
+        XCTAssertEqual(GridMath.rows(count: 3, fitting: 2), [0..<2, 2..<3])
+        XCTAssertEqual(GridMath.rows(count: 3, fitting: 3), [0..<3])
+    }
+
+    func testEveryTileIsPlacedOnceWhateverTheWidth() {
+        for count in 0...9 {
+            for fitting in -1...12 {
+                let rows = GridMath.rows(count: count, fitting: fitting)
+                XCTAssertEqual(rows.flatMap { Array($0) }, Array(0..<count), "\(count) tiles, \(fitting) fitting")
+                XCTAssertTrue(rows.allSatisfy { $0.count <= max(fitting, 1) })
+            }
+        }
+    }
+}
+
+final class SidebarStateTests: XCTestCase {
+    func testFoldsAwayInANarrowWindowAndComesBack() {
+        var state = SidebarState(isHiddenByUser: false)
+        state.windowResized(to: 740, needed: 741)
+        XCTAssertFalse(state.isVisible)
+        XCTAssertFalse(state.isHiddenByUser, "a narrow window is not the user's choice")
+        state.windowResized(to: 745, needed: 741)
+        XCTAssertFalse(state.isVisible, "no flicker around the limit")
+        state.windowResized(to: 741 + SidebarState.returnMargin, needed: 741)
+        XCTAssertTrue(state.isVisible)
+        state.windowResized(to: 741, needed: 741)
+        XCTAssertTrue(state.isVisible)
+    }
+
+    func testHiddenByTheUserStaysHiddenAtAnyWidth() {
+        var state = SidebarState(isHiddenByUser: false)
+        state.hide()
+        state.windowResized(to: 600, needed: 741)
+        state.windowResized(to: 2000, needed: 741)
+        XCTAssertFalse(state.isVisible)
+        state.show()
+        XCTAssertTrue(state.isVisible)
+    }
+
+    func testShowWorksInANarrowWindow() {
+        var state = SidebarState(isHiddenByUser: false)
+        state.windowResized(to: 500, needed: 741)
+        state.show()
+        XCTAssertTrue(state.isVisible)
+    }
+}
+
+final class ControlSensorTests: XCTestCase {
+    func testEachSensorReadsItsOwnFigure() {
+        let summary = TemperatureSummary(cpuHottest: 80, cpuAverage: 60, gpu: 85, ssd: 40, battery: 30)
+        XCTAssertEqual(summary.value(for: .cpuHottest), 80)
+        XCTAssertEqual(summary.value(for: .cpuAverage), 60)
+        XCTAssertEqual(summary.value(for: .gpu), 85)
+        XCTAssertEqual(summary.value(for: .ssd), 40)
+        XCTAssertEqual(summary.value(for: .battery), 30)
+        XCTAssertEqual(summary.value(for: .hottest), 85)
+    }
+
+    func testPerformanceCoresFallBackToTheWholeCPUWhilePoweredDown() {
+        let busy = TemperatureSummary(cpuHottest: 80, cpuAverage: 60, performanceAverage: 72, gpu: 85, ssd: 40, battery: 30)
+        XCTAssertEqual(busy.value(for: .performanceAverage), 72)
+        let idle = TemperatureSummary(cpuHottest: 45, cpuAverage: 42, gpu: 85, ssd: 40, battery: 30)
+        XCTAssertEqual(idle.value(for: .performanceAverage), 42)
+    }
+}

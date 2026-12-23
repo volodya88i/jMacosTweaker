@@ -1,6 +1,44 @@
 import Core
 import SwiftUI
 
+// MARK: Surfaces
+
+extension View {
+    /// The fill of a card. The system color, unless the appearance brings its own.
+    func cardSurface(radius: CGFloat = Tokens.Size.cardRadius) -> some View {
+        modifier(CardSurface(radius: radius))
+    }
+
+    /// The fill behind a whole page, popover or sheet. Does nothing in the system appearances, which keep their materials.
+    func pageSurface() -> some View {
+        modifier(PageSurface())
+    }
+}
+
+private struct CardSurface: ViewModifier {
+    let radius: CGFloat
+    @Environment(\.surfaces) private var surfaces
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        content
+            .background(surfaces.map { AnyShapeStyle($0.card) } ?? AnyShapeStyle(.background.secondary), in: shape)
+            .overlay {
+                if let surfaces { shape.strokeBorder(surfaces.edge).allowsHitTesting(false) }
+            }
+    }
+}
+
+private struct PageSurface: ViewModifier {
+    @Environment(\.surfaces) private var surfaces
+
+    func body(content: Content) -> some View {
+        content
+            .scrollContentBackground(surfaces == nil ? .automatic : .hidden)
+            .background { surfaces?.page.ignoresSafeArea() }
+    }
+}
+
 // MARK: Containers
 
 /// A rounded group, the same color as a grouped `Form` section in both appearances.
@@ -15,7 +53,7 @@ struct Card<Content: View>: View {
         VStack(alignment: .leading, spacing: 10) { content }
             .padding(padding)
             .frame(maxWidth: .infinity, maxHeight: fillsHeight ? .infinity : nil, alignment: .topLeading)
-            .background(.background.secondary, in: RoundedRectangle(cornerRadius: Tokens.Size.cardRadius, style: .continuous))
+            .cardSurface()
     }
 }
 
@@ -59,13 +97,21 @@ extension CardHeader where Accessory == EmptyView {
 
 /// A scrolling page with the standard margins.
 struct PageScroll<Content: View>: View {
+    /// Builds what is further down only when it scrolls into view, for long pages.
+    var isLazy = false
     @ViewBuilder let content: Content
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) { content }
-                .padding(Tokens.Size.pagePadding)
-                .frame(maxWidth: .infinity, alignment: .topLeading)
+            Group {
+                if isLazy {
+                    LazyVStack(alignment: .leading, spacing: 16) { content }
+                } else {
+                    VStack(alignment: .leading, spacing: 16) { content }
+                }
+            }
+            .padding(Tokens.Size.pagePadding)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
         }
     }
 }

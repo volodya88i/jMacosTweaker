@@ -8,12 +8,17 @@ struct RootView: View {
 
     var body: some View {
         @Bindable var context = context
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: Binding(
+            get: { context.sidebar.isVisible ? .all : .detailOnly },
+            // Dragging the divider to the edge hides the sidebar too.
+            set: { if ($0 != .detailOnly) != context.sidebar.isVisible { context.toggleSidebar() } }
+        )) {
             Sidebar(context: context, selection: $context.section)
-                .navigationSplitViewColumnWidth(min: 190, ideal: 212, max: 280)
+                .navigationSplitViewColumnWidth(min: 190, ideal: 212, max: Tokens.Size.sidebarMaximum)
         } detail: {
             page
-                .frame(minWidth: 560, maxWidth: .infinity, maxHeight: .infinity)
+                .frame(minWidth: Tokens.Size.pageMinimum, maxWidth: .infinity, maxHeight: .infinity)
+                .pageSurface()
         }
         // One toolbar for the whole window, attached outside the page switch and never changed by a page. Rebuilding it
         // on every switch was slow, and a page without it made the title bar shorter, so the window buttons jumped.
@@ -21,11 +26,14 @@ struct RootView: View {
             ToolbarItem(placement: .primaryAction) { RestoreButton(control: context.control) }
         }
         .environment(\.dataTint, context.dataTint)
+        .environment(\.surfaces, context.surfaces)
         .sheet(isPresented: Binding(
-            get: { !context.settings.stored.hasCompletedOnboarding && !CommandLine.arguments.contains("--snapshots") },
+            get: { context.settings.showsOnboarding },
             set: { if !$0 { context.settings.stored.hasCompletedOnboarding = true } }
         )) {
             OnboardingView(context: context)
+                .pageSurface()
+                .environment(\.surfaces, context.surfaces)
         }
     }
 
@@ -36,6 +44,7 @@ struct RootView: View {
         case .sensors: SensorsPage(context: context)
         case .performance: PerformancePage(context: context)
         case .battery: BatteryPage(context: context)
+        case .scenarios: ScenariosPage(context: context)
         case .tweaks: TweaksPage(context: context)
         case .widgets: WidgetsPage(context: context)
         case .settings: SettingsPage(context: context)
@@ -56,6 +65,7 @@ private struct Sidebar: View {
             Section(String(localized: "App")) { rows(WindowSection.app) }
         }
         .listStyle(.sidebar)
+        .pageSurface()
         .safeAreaInset(edge: .bottom) {
             if let release = context.updates.noticeRelease {
                 UpdateNotice(release: release, updates: context.updates)
@@ -94,7 +104,7 @@ private struct UpdateNotice: View {
             .font(.caption)
         }
         .padding(10)
-        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .cardSurface(radius: 10)
         .padding(10)
     }
 }

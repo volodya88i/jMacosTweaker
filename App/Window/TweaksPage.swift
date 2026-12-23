@@ -30,17 +30,16 @@ struct TweaksPage: View {
 
     var body: some View {
         let categories = TweakCategory.allCases.map { ($0, tweaks(in: $0)) }.filter { !$0.1.isEmpty }
-        PageScroll {
+        PageScroll(isLazy: true) {
             TopRow(model: model, search: $search)
             if !model.waitingForLogOut.isEmpty {
                 Card { InlineNotice(text: String(localized: "Some changes show after you log out and in again.")) }
             }
             if query.isEmpty {
-                HStack(alignment: .top, spacing: 14) {
-                    KeepAwakeCard(keepAwake: model.keepAwake)
-                    if model.energy.isSupported { EnergyCard(model: model) }
+                EvenGrid(minimum: 270) {
+                    KeepAwakeCard(keepAwake: model.keepAwake, scenarios: context.scenarios)
+                    if model.energy.isSupported { EnergyCard(model: model, scenarios: context.scenarios) }
                 }
-                .fixedSize(horizontal: false, vertical: true)
             }
             if query.isEmpty { EfficiencyCard(model: model.efficiency) }
             ForEach(categories, id: \.0) { category, tweaks in
@@ -144,7 +143,7 @@ private struct RowGroup<Item: Hashable, Row: View>: View {
                 row(item)
             }
         }
-        .background(.background.secondary, in: RoundedRectangle(cornerRadius: Tokens.Size.cardRadius, style: .continuous))
+        .cardSurface()
     }
 }
 
@@ -420,13 +419,15 @@ struct KeepAwakeMenu: View {
 
 private struct KeepAwakeCard: View {
     let keepAwake: KeepAwake
+    let scenarios: ScenarioModel
 
     var body: some View {
         Card(fillsHeight: true) {
             CardHeader(symbol: "cup.and.saucer.fill", title: String(localized: "Keep Awake"), tint: .brown) {
-                if keepAwake.session != nil { StatusBadge(text: String(localized: "On"), color: .orange) }
+                if keepAwake.session != nil || scenarios.awake.session != nil { StatusBadge(text: String(localized: "On"), color: .orange) }
             }
-            Text(keepAwake.status)
+            ScenarioNote(model: scenarios, setting: .awake)
+            if scenarios.awake.session == nil || keepAwake.session != nil { Text(keepAwake.status) }
             if let session = keepAwake.session {
                 Button(String(localized: "Let It Sleep")) { keepAwake.stop() }
                 if session.keepsDisplayOn {
@@ -501,6 +502,7 @@ private struct EfficiencyCard: View {
 
 private struct EnergyCard: View {
     let model: TweaksModel
+    let scenarios: ScenarioModel
 
     private var modes: [EnergyMode] {
         EnergyMode.allCases.filter { $0 != .highPower || model.energy.supportsHighPower }
@@ -509,6 +511,7 @@ private struct EnergyCard: View {
     var body: some View {
         Card(fillsHeight: true) {
             CardHeader(symbol: "bolt.fill", title: String(localized: "Energy Mode"), tint: Module.power.tint)
+            ScenarioNote(model: scenarios, setting: .energy)
             ForEach([PowerSource.adapter, .battery].filter { model.energy.modes[$0] != nil }, id: \.self) { source in
                 HStack {
                     Text(source == .adapter ? String(localized: "On adapter") : String(localized: "On battery"))
@@ -536,7 +539,7 @@ private struct EnergyCard: View {
     }
 }
 
-private extension EnergyMode {
+extension EnergyMode {
     var title: String {
         switch self {
         case .automatic: String(localized: "Auto")

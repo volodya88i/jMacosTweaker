@@ -52,6 +52,7 @@ struct FansPage: View {
                 }
             }
             SectionTitle(String(localized: "Mode"))
+            if context.scenarios.name(for: .fans) != nil { Card { ScenarioNote(model: context.scenarios, setting: .fans) } }
             Group {
                 if fanSettings.linked {
                     PresetGrid(context: context)
@@ -133,7 +134,7 @@ private struct PresetGrid: View {
 
     var body: some View {
         let selected = context.settings.stored.fan.preset
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 4), spacing: 12) {
+        EvenGrid(minimum: 130, spacing: 12) {
             ForEach(FanPreset.offered, id: \.self) { preset in
                 PresetCard(
                     preset: preset,
@@ -173,8 +174,8 @@ private struct PresetCard: View {
                     .lineLimit(1)
             }
             .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.background.secondary, in: RoundedRectangle(cornerRadius: Tokens.Size.cardRadius, style: .continuous))
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .cardSurface()
             .overlay {
                 RoundedRectangle(cornerRadius: Tokens.Size.cardRadius, style: .continuous)
                     .strokeBorder(isSelected ? tint : Color.primary.opacity(0.06), lineWidth: isSelected ? 2 : 1)
@@ -237,17 +238,7 @@ private struct CurveCard: View {
     private var control: ControlModel { context.control }
     private var fanSettings: FanSettings { context.settings.stored.fan }
 
-    private var controlTemperature: Double? {
-        let summary = context.store.sensors.summary
-        switch fanSettings.sensor {
-        case .cpuAverage: return summary?.cpuAverage
-        case .cpuHottest: return summary?.cpuHottest
-        case .gpu: return summary?.gpu
-        case .ssd: return summary?.ssd
-        case .battery: return summary?.battery
-        case .hottest, .custom: return summary?.hottest
-        }
-    }
+    private var controlTemperature: Double? { context.store.sensors.summary?.value(for: fanSettings.sensor) }
 
     private var sensorOptions: [(ControlSensor, String)] {
         let summary = context.store.sensors.summary
@@ -255,6 +246,10 @@ private struct CurveCard: View {
         if summary?.cpuHottest != nil {
             options.append((.cpuHottest, String(localized: "CPU hottest")))
             options.append((.cpuAverage, String(localized: "CPU average")))
+        }
+        // Listed by the sensors this Mac has, because the cores do not report while they are powered down.
+        if fanSettings.sensor == .performanceAverage || context.store.sensors.descriptors.contains(where: { $0.group == .cpuPerformance }) {
+            options.append((.performanceAverage, String(localized: "P-cores average")))
         }
         if summary?.gpu != nil { options.append((.gpu, String(localized: "GPU"))) }
         if summary?.ssd != nil { options.append((.ssd, String(localized: "SSD"))) }

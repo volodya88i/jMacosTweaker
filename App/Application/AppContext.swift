@@ -5,7 +5,7 @@ import SwiftUI
 
 /// Raw values are kept from earlier versions, because snapshot file names and saved state use them.
 enum WindowSection: String, CaseIterable, Identifiable {
-    case dashboard, fans, sensors, performance, battery, tweaks, widgets, settings
+    case dashboard, fans, sensors, performance, battery, scenarios, tweaks, widgets, settings
 
     var id: String { rawValue }
 
@@ -16,6 +16,7 @@ enum WindowSection: String, CaseIterable, Identifiable {
         case .sensors: String(localized: "Sensors")
         case .performance: String(localized: "Performance")
         case .battery: String(localized: "Battery")
+        case .scenarios: String(localized: "Scenarios")
         case .tweaks: String(localized: "Tweaks")
         case .widgets: String(localized: "Menu Bar")
         case .settings: String(localized: "Settings")
@@ -29,6 +30,7 @@ enum WindowSection: String, CaseIterable, Identifiable {
         case .sensors: "thermometer.medium"
         case .performance: "cpu.fill"
         case .battery: "battery.75percent"
+        case .scenarios: "arrow.triangle.branch"
         case .tweaks: "wand.and.stars"
         case .widgets: "menubar.rectangle"
         case .settings: "gearshape.fill"
@@ -43,6 +45,7 @@ enum WindowSection: String, CaseIterable, Identifiable {
         case .sensors: .red
         case .performance: .orange
         case .battery: .green
+        case .scenarios: .purple
         case .tweaks: .pink
         case .widgets: .indigo
         case .settings: .gray
@@ -51,7 +54,7 @@ enum WindowSection: String, CaseIterable, Identifiable {
 
     /// Sidebar groups: what the Mac is doing, what can be changed, and the app itself.
     static let monitoring: [WindowSection] = [.dashboard, .sensors, .performance, .battery]
-    static let control: [WindowSection] = [.fans, .tweaks]
+    static let control: [WindowSection] = [.fans, .scenarios, .tweaks]
     static let app: [WindowSection] = [.widgets, .settings]
 }
 
@@ -64,22 +67,34 @@ final class AppContext {
     let control: ControlModel
     let updates: UpdateChecker
     let tweaks: TweaksModel
+    let scenarios: ScenarioModel
     var section = WindowSection.dashboard
+    var sidebar: SidebarState
     var modulesHiddenByMenuBar: [Module] = []
     @ObservationIgnored var openWindow: (WindowSection) -> Void = { _ in }
+    @ObservationIgnored var toggleSidebar: () -> Void = {}
     @ObservationIgnored var closePanel: () -> Void = {}
 
-    init(settings: AppSettings, store: MonitorStore, control: ControlModel, updates: UpdateChecker, tweaks: TweaksModel) {
+    init(settings: AppSettings, store: MonitorStore, control: ControlModel, updates: UpdateChecker, tweaks: TweaksModel, scenarios: ScenarioModel) {
         self.settings = settings
+        sidebar = SidebarState(isHiddenByUser: settings.hidesSidebar)
         self.store = store
         self.control = control
         self.updates = updates
         self.tweaks = tweaks
+        self.scenarios = scenarios
     }
 
     var engine: SamplingEngine { store.engine }
     var unit: TemperatureUnit { settings.stored.temperatureUnit }
+    var surfaces: Surfaces? { settings.stored.appearance.surfaces }
     var dataTint: Color { Tokens.accent(settings.stored.accent) }
+
+    /// What the app is doing right now, for the status line.
+    func statusDetails() -> [String] {
+        let names = scenarios.active.map(\.name).joined(separator: ", ")
+        return (names.isEmpty ? [] : [String(localized: "Scenario \(names)")]) + control.statusDetails()
+    }
 
     /// Sections that exist on this Mac. A Mac without fans or a battery has no page for them.
     func isAvailable(_ section: WindowSection) -> Bool {

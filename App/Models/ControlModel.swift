@@ -18,6 +18,13 @@ final class ControlModel {
     /// The helper has not answered yet, but it is too early to call it broken: a busy Mac can take a minute to start it.
     private(set) var isWaitingForHelper = false
 
+    /// What a scenario wants from the fans, in place of the owner's own setting, which stays as it is.
+    private(set) var scenarioFan: ScenarioFan?
+    /// The owner chose something for the fans by hand.
+    @ObservationIgnored var onFansChosen: () -> Void = {}
+    @ObservationIgnored var onHelperReady: () -> Void = {}
+    @ObservationIgnored private var lastFanRequest: FanRequest?
+
     @ObservationIgnored private let settings: AppSettings
     @ObservationIgnored private let store: MonitorStore
     @ObservationIgnored private var lastExternal: Bool?
@@ -38,7 +45,6 @@ final class ControlModel {
     }
 
     var settingsSnapshot: FanSettings { settings.stored.fan }
-    var settingsChargeSnapshot: ChargeRequest { settings.stored.charge }
 
     func start() {
         helper.onInterruption = { [weak self] in self?.helperRestarted() }
@@ -71,6 +77,7 @@ final class ControlModel {
                     // Also when the helper still holds a request, from an app that quit seconds ago: sending one is what
                     // starts the heartbeat, and without that the helper would hand the fans back 20 s later.
                     if wantsFanControl || holdsFanRequest { await sendFans() }
+                    onHelperReady()
                     return
                 case .checking, .notResponding:
                     continue
@@ -238,13 +245,15 @@ final class ControlModel {
         return false
     }
 
-    var uninstallCommand: String {
-        "sudo \"\(Bundle.main.resourcePath ?? "")/uninstall_helper.sh\""
-    }
-
     // MARK: Fans
 
+    /// A choice by hand. It wins over a running scenario.
     func select(preset: FanPreset, fan: Int? = nil) {
+        onFansChosen()
+        apply(preset: preset, fan: fan)
+    }
+
+    private func apply(preset: FanPreset, fan: Int? = nil) {
         if let fan {
             settings.stored.fan.perFan[fan] = preset
             settings.stored.fan.linked = false
@@ -256,6 +265,7 @@ final class ControlModel {
 
     /// The slider fires many times while dragging, and only where it stops matters.
     func setConstant(percent: Double) {
+        onFansChosen()
         settings.stored.fan.constantPercent = min(max(percent, 0), 100)
         pendingSpeed?.cancel()
         pendingSpeed = Task {
@@ -290,6 +300,7 @@ final class ControlModel {
     }
 
     func setLinked(_ linked: Bool) {
+        onFansChosen()
         settings.stored.fan.linked = linked
         Task { await sendFans() }
     }
@@ -297,6 +308,7 @@ final class ControlModel {
     func setCustomCurve(_ curve: FanCurve) {
         let lifted = CurveMath.liftedToFloor(curve)
         guard case .success = CurveMath.validate(lifted) else { return }
+        onFansChosen()
         settings.stored.fan.customCurve = lifted
         settings.stored.fan.preset = .custom
         Task { await sendFans() }
@@ -315,17 +327,45 @@ final class ControlModel {
 
     func buildFanRequest() -> FanRequest {
         let fan = settings.stored.fan
+        let scenario = scenarioFan.flatMap(resolve)
         var policies: [Int: FanPolicy] = [:]
         for index in 0..<store.availability.fanCount {
-            policies[index] = policy(for: fan.linked ? fan.preset : fan.perFan[index] ?? .system)
+            policies[index] = scenario?.policy ?? policy(for: fan.linked ? fan.preset : fan.perFan[index] ?? .system)
         }
-        return FanRequest(policies: policies, sensor: fan.sensor, response: fan.response, protection: fan.protection)
+        return FanRequest(policies: policies, sensor: scenario?.sensor ?? fan.sensor, response: fan.response, protection: fan.protection)
     }
 
     private func sendFans() async {
         guard fanBlockReason == nil else { return }
-        await helper.applyFans(buildFanRequest())
+        let request = buildFanRequest()
+        lastFanRequest = request
+        await helper.applyFans(request)
         watchFanStart()
+    }
+
+    /// Nil for a saved curve that is gone. The owner's own setting counts then.
+    private func resolve(_ fan: ScenarioFan) -> (policy: FanPolicy, sensor: ControlSensor?)? {
+        switch fan {
+        case .auto: (.system, nil)
+        case .maximum: (.maximum, nil)
+        case let .fixed(percent): (.constant(percent: percent), nil)
+        case let .curve(name): settings.stored.fan.saved.first { $0.name == name }.map { (.curve($0.curve), $0.sensor) }
+        }
+    }
+
+    /// The fans are really set by a scenario, not only wanted by one.
+    var followsScenario: Bool { fanBlockReason == nil && scenarioFan.flatMap(resolve) != nil }
+
+    func setScenarioFan(_ fan: ScenarioFan?) {
+        let before = buildFanRequest()
+        scenarioFan = fan
+        if buildFanRequest() != before { Task { await sendFans() } }
+    }
+
+    /// Sends the curve a scenario uses again if it was replaced.
+    func refreshScenarioFan() {
+        guard case .curve = scenarioFan, let lastFanRequest, lastFanRequest.policies != buildFanRequest().policies else { return }
+        Task { await sendFans() }
     }
 
     /// The curve is at its bottom, so macOS has the fans up to this temperature.
@@ -381,6 +421,9 @@ final class ControlModel {
         settings.stored.fan.saved.removeAll { $0.name == trimmed }
         guard let index = settings.stored.fan.saved.firstIndex(where: { $0.name == old }) else { return }
         settings.stored.fan.saved[index].name = trimmed
+        for index in settings.stored.scenarios.indices where settings.stored.scenarios[index].then.fan == .curve(name: old) {
+            settings.stored.scenarios[index].then.fan = .curve(name: trimmed)
+        }
     }
 
     func deleteCurve(_ name: String) {
@@ -411,7 +454,7 @@ final class ControlModel {
         guard settings.stored.fan.switchByPowerSource, let external = store.battery.current?.externalConnected else { return }
         guard external != lastExternal else { return }
         lastExternal = external
-        select(preset: external ? settings.stored.fan.presetOnAdapter : settings.stored.fan.presetOnBattery)
+        apply(preset: external ? settings.stored.fan.presetOnAdapter : settings.stored.fan.presetOnBattery)
     }
 
     // MARK: Charge
@@ -492,6 +535,7 @@ final class ControlModel {
     // MARK: Restore
 
     func restoreDefaults() {
+        onFansChosen()
         settings.stored.fan.preset = .system
         settings.stored.fan.perFan = [:]
         settings.stored.charge = .off
@@ -508,7 +552,7 @@ final class ControlModel {
         }
         let fan = settings.stored.fan
         if helper.state == .running, helper.status?.fansUnderControl.isEmpty == false {
-            parts.append(fan.linked ? String(localized: "Fans on \(fan.preset.title)") : String(localized: "Fans set per fan"))
+            parts.append((followsScenario ? scenarioFan : nil).map { String(localized: "Fans on \($0.title)") } ?? (fan.linked ? String(localized: "Fans on \(fan.preset.title)") : String(localized: "Fans set per fan")))
         } else if let limit = fansAutoUntil {
             parts.append(String(localized: "Fans on Auto up to \(Format.temperature(limit, unit: settings.stored.temperatureUnit))"))
         }
@@ -520,6 +564,17 @@ final class ControlModel {
             parts.append(String(localized: "Charge limit \(limit)%"))
         }
         return parts
+    }
+}
+
+extension ScenarioFan {
+    var title: String {
+        switch self {
+        case .auto: FanPreset.system.title
+        case .maximum: FanPreset.maximum.title
+        case let .fixed(percent): "\(Int(percent))%"
+        case let .curve(name): name
+        }
     }
 }
 

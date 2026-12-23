@@ -65,13 +65,15 @@ enum AccentChoice: Codable, Hashable, Sendable, CaseIterable {
 }
 
 enum AppearanceChoice: String, Codable, CaseIterable, Sendable {
-    case system, dark, light
+    case system, light, dark, darker, oled
 
     var title: String {
         switch self {
         case .system: String(localized: "System")
         case .dark: String(localized: "Dark")
         case .light: String(localized: "Light")
+        case .darker: String(localized: "Darker")
+        case .oled: String(localized: "OLED")
         }
     }
 }
@@ -243,6 +245,7 @@ final class AppSettings {
         var hasCompletedOnboarding = false
         var fan = FanSettings()
         var charge = ChargeRequest.off
+        var scenarios: [Scenario] = []
         /// Off by default: until it is on, the app makes no network request.
         var checkForUpdates = false
         /// One-time changes already applied to this file. 1: notifications off by default (0.2.2).
@@ -271,6 +274,7 @@ final class AppSettings {
             hasCompletedOnboarding = value(.hasCompletedOnboarding, base.hasCompletedOnboarding)
             fan = value(.fan, base.fan)
             charge = value(.charge, base.charge)
+            scenarios = value(.scenarios, [Lenient<Scenario>]()).compactMap(\.value)
             checkForUpdates = value(.checkForUpdates, base.checkForUpdates)
             // A file without the field predates every migration.
             migrations = value(.migrations, 0)
@@ -278,14 +282,22 @@ final class AppSettings {
     }
 
     private static let key = "settings.v1"
+    private static let sidebarKey = "sidebar.hidden"
     private let defaults: UserDefaults
 
     var stored: Stored {
         didSet { save() }
     }
 
+    /// The state of the window, like its frame, and not part of `stored`: changes there also update the menu bar, alerts
+    /// and fan control, which the sidebar's animation should not have to wait for.
+    var hidesSidebar: Bool {
+        didSet { defaults.set(hidesSidebar, forKey: Self.sidebarKey) }
+    }
+
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        hidesSidebar = defaults.bool(forKey: Self.sidebarKey)
         if let data = defaults.data(forKey: Self.key), let decoded = try? JSONDecoder().decode(Stored.self, from: data) {
             stored = Self.normalized(decoded)
             // didSet does not run in init, so a migration is written here.
@@ -334,6 +346,7 @@ final class AppSettings {
         }
         result.fan.perFan = result.fan.perFan.filter { (0..<10).contains($0.key) }
         result.charge = ChargeStateMachine.clamped(result.charge)
+        result.scenarios = ScenarioRules.normalized(result.scenarios)
         // Notifications are opt-in. Versions before 0.2.2 could leave them on, so they are turned off once; the owner can
         // turn them back on in Settings.
         if result.migrations < 1 {
@@ -366,6 +379,14 @@ final class AppSettings {
         if fan.presetOnAdapter.isRetired { result.presetOnAdapter = .custom }
         if fan.presetOnBattery.isRetired { result.presetOnBattery = .custom }
         return result
+    }
+
+    var showsOnboarding: Bool {
+        #if DEBUG
+        // It would cover the pages these runs take pictures of.
+        if CommandLine.arguments.contains(where: ["--snapshots", "--sizes", "--looks", "--sidebar", "--scenarios"].contains) { return false }
+        #endif
+        return !stored.hasCompletedOnboarding
     }
 
     private func save() {

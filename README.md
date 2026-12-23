@@ -9,6 +9,8 @@ the machine, and designed to fail safe.
 | --- | --- | --- |
 | ![Tweaks](screenshots/tweaks.png) | ![Fans](screenshots/fans.png) | ![Menu bar popover](screenshots/popover.png) |
 
+![Scenarios](screenshots/scenarios.png)
+
 ![Sensors](screenshots/sensors.png)
 
 > **Status: early.** Monitoring works. Fan control is verified on one Mac. The charge limit uses the macOS setting, so it is limited to 80% and above. Control is **off by default** on any Mac and macOS version not listed in
@@ -32,11 +34,14 @@ the machine, and designed to fail safe.
 - **Pause Charging (needs helper):** stop taking charge for a while, for example for an hour or until the battery is at
   50%, when the macOS limit does not hold. The Mac runs from its battery during the pause, so the level goes down.
   Charging comes back at the chosen time or level, at 20% at the latest, before sleep and after a day at most.
+- **Scenarios:** settings that switch by themselves while something is true: an app is open or in front, the Mac runs from its
+  battery or the adapter, an external display is connected, or it is a certain time of day. A scenario can set the fans,
+  keep the Mac awake and change the energy mode. Your own settings stay as they are and count again when it ends.
 - **Tweaks:** 39 settings macOS has but does not show, for the Dock, Finder, windows, keyboard and screenshots, each with the
   Terminal command behind it and a way back to exactly what you had. Also Keep Awake, Energy Mode (needs helper), efficiency cores
   only for chosen apps, Touch ID for sudo, and small repairs such as flushing the DNS cache.
-- **Appearance:** a native macOS look in light and dark, Liquid Glass on macOS 26 and later, and a graph color that follows
-  the system accent color or one you choose.
+- **Appearance:** a native macOS look in light and dark, two darker choices (Darker, and OLED with a black background),
+  Liquid Glass on macOS 26 and later, and a graph color that follows the system accent color or one you choose.
 
 No telemetry. No network requests, except an optional update check: off by default, it reads the latest version number
 from this repository's GitHub releases once a day and shows a notice in the window. It sends nothing about your Mac, and

@@ -72,7 +72,7 @@ struct WidgetsPage: View {
                     .onDrop(of: [.text], delegate: ModuleDropDelegate(target: config.module, dragging: $dragging, settings: settings))
                 }
             }
-            .background(.background.secondary, in: RoundedRectangle(cornerRadius: Tokens.Size.cardRadius, style: .continuous))
+            .cardSurface()
             if !context.modulesHiddenByMenuBar.isEmpty {
                 InlineNotice(
                     text: String(localized: "No room in the menu bar for: \(context.modulesHiddenByMenuBar.map(\.title).joined(separator: ", ")). Turn some modules off, or combine them."),

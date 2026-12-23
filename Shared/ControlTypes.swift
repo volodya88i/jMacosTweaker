@@ -21,6 +21,8 @@ public struct FanCurve: Codable, Hashable, Sendable {
 
 public enum ControlSensor: Codable, Hashable, Sendable {
     case cpuAverage
+    /// The performance cores only. They power down when idle, and then the CPU average stands in.
+    case performanceAverage
     case cpuHottest
     case gpu
     case ssd

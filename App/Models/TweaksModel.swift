@@ -79,6 +79,9 @@ final class TweaksModel {
     private(set) var notice: String?
     private(set) var dockGaps = 0
 
+    /// The owner chose an energy mode by hand, and macOS has it.
+    @ObservationIgnored var onEnergyChosen: () -> Void = {}
+
     let keepAwake = KeepAwake()
     let efficiency: EfficiencyModel
     /// Asked for when the page opens, not at launch: it loads a framework nothing else here needs.
@@ -268,7 +271,7 @@ final class TweaksModel {
 
     // MARK: Energy mode
 
-    private func refreshEnergy() async {
+    func refreshEnergy() async {
         let state = await Task.detached { EnergyControl.read(run: PowerTool.run) }.value
         if state != energy { energy = state }
     }
@@ -285,6 +288,7 @@ final class TweaksModel {
         energy.modes[source] = mode
         Task {
             energyError = await control.helper.applyEnergy(EnergyRequest(source: source, mode: mode))
+            onEnergyChosen()
             await refreshEnergy()
         }
     }

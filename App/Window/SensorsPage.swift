@@ -4,7 +4,16 @@ import SwiftUI
 struct SensorsPage: View {
     let context: AppContext
     @State private var search = ""
-    @State private var showAll = false
+    @State private var showAll = Self.startsWithAll
+
+    /// Debug builds take `--all-sensors`, to look at and measure the long list.
+    private static var startsWithAll: Bool {
+        #if DEBUG
+        CommandLine.arguments.contains("--all-sensors")
+        #else
+        false
+        #endif
+    }
 
     private var model: SensorsModel { context.store.sensors }
 
@@ -64,40 +73,27 @@ struct SensorsPage: View {
             }
             .help(String(localized: "Starts minimum, average and maximum over from now"))
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, Tokens.Size.pagePadding)
         .padding(.vertical, 10)
     }
 
+    /// Rows are made as they scroll into view, because All has hundreds of them.
     private var list: some View {
-        List {
-            if showAll {
-                ForEach(rawGroups, id: \.group) { entry in
-                    Section {
-                        ForEach(entry.rows) { SensorRow(context: context, descriptor: $0) }
-                    } header: {
-                        ColumnsHeader(title: entry.group.title)
-                    }
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0, pinnedViews: .sectionHeaders) {
+                if showAll {
+                    ForEach(rawGroups, id: \.group) { sensorSection($0.group.title, $0.rows) }
+                } else {
+                    if !curatedRows.isEmpty { sensorSection(String(localized: "Temperature"), curatedRows) }
+                    if !context.store.fans.current.isEmpty, query.isEmpty { fanSection }
                 }
-            } else {
-                Section {
-                    ForEach(curatedRows) { SensorRow(context: context, descriptor: $0) }
-                } header: {
-                    ColumnsHeader(title: String(localized: "Temperature"))
-                }
-                if !context.store.fans.current.isEmpty, query.isEmpty {
-                    Section(String(localized: "Fans")) {
-                        ForEach(context.store.fans.current, id: \.index) { fan in
-                            HStack {
-                                Text("Fan \(fan.index + 1)")
-                                Spacer()
-                                Text(Format.fanSpeed(fan.actualRPM)).monospacedDigit()
-                            }
-                        }
-                    }
-                }
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
+            .padding(.horizontal, Tokens.Size.pagePadding)
+            .padding(.bottom, Tokens.Size.pagePadding)
         }
-        .listStyle(.inset(alternatesRowBackgrounds: true))
         .overlay {
             if model.descriptors.isEmpty {
                 ContentUnavailableView(String(localized: "Reading sensors…"), systemImage: "thermometer.medium")
@@ -105,39 +101,115 @@ struct SensorsPage: View {
                 ContentUnavailableView.search(text: query)
             }
         }
-        .safeAreaInset(edge: .bottom) {
-            Text(subtitle)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 20)
-                .padding(.vertical, 6)
+    }
+
+    private func sensorSection(_ title: String, _ rows: [SensorDescriptor]) -> some View {
+        Section {
+            ForEach(Array(rows.enumerated()), id: \.element.id) { index, descriptor in
+                SensorRow(context: context, descriptor: descriptor)
+                    .modifier(TableRow(index: index, count: rows.count))
+            }
+        } header: {
+            TableHeader(title: title, showsColumns: true)
+        }
+    }
+
+    private var fanSection: some View {
+        let fans = context.store.fans.current
+        return Section {
+            ForEach(Array(fans.enumerated()), id: \.element.index) { index, fan in
+                HStack {
+                    Text("Fan \(fan.index + 1)")
+                    Spacer()
+                    Text(Format.fanSpeed(fan.actualRPM)).monospacedDigit()
+                }
+                .modifier(TableRow(index: index, count: fans.count))
+            }
+        } header: {
+            TableHeader(title: String(localized: "Fans"), showsColumns: false)
         }
     }
 }
 
+// MARK: Table
+
 private enum Column {
-    static let value: CGFloat = 58
-    static let now: CGFloat = 66
+    static let value: CGFloat = 54
+    static let now: CGFloat = 60
     static let pin: CGFloat = 26
+    static let spacing: CGFloat = 2
 }
 
-private struct ColumnsHeader: View {
+/// Stays at the top while its section scrolls by, so the columns are always named.
+private struct TableHeader: View {
     let title: String
+    let showsColumns: Bool
 
     var body: some View {
-        HStack {
-            Text(title)
+        HStack(spacing: Column.spacing) {
+            Text(title).fontWeight(.semibold)
             Spacer()
-            Group {
+            if showsColumns {
                 Text("Min").frame(width: Column.value, alignment: .trailing)
                 Text("Avg").frame(width: Column.value, alignment: .trailing)
                 Text("Max").frame(width: Column.value, alignment: .trailing)
                 Text("Now").frame(width: Column.now, alignment: .trailing)
+                Spacer().frame(width: Column.pin)
             }
-            .foregroundStyle(.secondary)
-            Spacer().frame(width: Column.pin)
         }
+        .font(.subheadline)
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, Tokens.Size.cardPadding)
+        .padding(.top, 14)
+        .padding(.bottom, 7)
+        .modifier(PageFill())
+    }
+}
+
+/// The page's own color, so rows disappear under a header that stays in place.
+private struct PageFill: ViewModifier {
+    @Environment(\.surfaces) private var surfaces
+
+    func body(content: Content) -> some View {
+        content.background(surfaces.map { AnyShapeStyle($0.page) } ?? AnyShapeStyle(.background))
+    }
+}
+
+/// One row's part of a card: every second row is shaded edge to edge, and only the first and last have rounded corners.
+/// The striped system list rounds every stripe by itself and carries them on below the last row.
+private struct TableRow: ViewModifier {
+    let index: Int
+    let count: Int
+    @Environment(\.surfaces) private var surfaces
+
+    private var isLast: Bool { index == count - 1 }
+
+    func body(content: Content) -> some View {
+        let radius = Tokens.Size.cardRadius
+        let top = index == 0 ? radius : 0, bottom = isLast ? radius : 0
+        let shape = UnevenRoundedRectangle(
+            topLeadingRadius: top, bottomLeadingRadius: bottom, bottomTrailingRadius: bottom, topTrailingRadius: top, style: .continuous
+        )
+        content
+            .padding(.horizontal, Tokens.Size.cardPadding)
+            .frame(height: 28)
+            .background {
+                shape.fill(surfaces.map { AnyShapeStyle($0.card) } ?? AnyShapeStyle(.background.secondary))
+                if !index.isMultiple(of: 2) { shape.fill(.primary.opacity(0.035)) }
+            }
+            .overlay {
+                if let surfaces {
+                    // The outline of the whole card. Each row draws it past its open sides and cuts it off there.
+                    shape
+                        .strokeBorder(surfaces.edge)
+                        .padding(.top, index == 0 ? 0 : -2)
+                        .padding(.bottom, isLast ? 0 : -2)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .mask(Rectangle())
+                        .allowsHitTesting(false)
+                }
+            }
+            .padding(.bottom, isLast ? 10 : 0)
     }
 }
 
@@ -163,7 +235,7 @@ private struct SensorRow: View {
 
     var body: some View {
         let level = descriptor.kind == .temperature && !isStale ? LevelColor.temperatureLevel(stats?.latest) : .normal
-        HStack {
+        HStack(spacing: Column.spacing) {
             Text(descriptor.name).lineLimit(1).truncationMode(.middle)
             Spacer(minLength: 12)
             Group {
@@ -199,6 +271,9 @@ private struct SensorRow: View {
             .buttonStyle(.borderless)
             .help(String(localized: "Show this sensor in the Temperature menu bar module"))
             .accessibilityLabel(pinned ? String(localized: "Unpin \(descriptor.name)") : String(localized: "Pin \(descriptor.name) to the menu bar"))
+        } else {
+            // An empty branch takes no room, and the columns of this row would move out of line.
+            Color.clear.frame(height: 1)
         }
     }
 }

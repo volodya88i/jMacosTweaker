@@ -34,7 +34,9 @@ struct PanelRoot: View {
         .frame(width: Tokens.Size.panelWidth)
         // The popover takes its height from this content; without this, cards would stretch to fill a guessed height.
         .fixedSize(horizontal: false, vertical: true)
+        .pageSurface()
         .environment(\.dataTint, context.dataTint)
+        .environment(\.surfaces, context.surfaces)
         .sampling(sources, engine: store.engine)
         .sampling(module == .cpu || module == .memory ? [.processes] : [], every: 3, engine: store.engine)
         .task { await context.control.refresh() }
@@ -95,7 +97,7 @@ private struct PanelHeader: View {
 
     var body: some View {
         let status = SystemStatus.line(store: context.store, unit: context.unit)
-        let details = context.control.statusDetails()
+        let details = context.statusDetails()
         HStack(spacing: 10) {
             Image(nsImage: NSApp.applicationIconImage)
                 .resizable()
@@ -150,7 +152,14 @@ private struct PanelFooter: View {
             .help(String(localized: "Returns fans and charging to system control"))
             Spacer()
             let keepAwake = context.tweaks.keepAwake
-            if keepAwake.session != nil {
+            if keepAwake.session == nil, let scenario = context.scenarios.name(for: .awake) {
+                Button {
+                    context.scenarios.takeOver(.awake)
+                } label: {
+                    Label(String(localized: "Awake"), systemImage: "cup.and.saucer.fill").foregroundStyle(.orange)
+                }
+                .help(String(localized: "Awake through the scenario \(scenario). Click to let the Mac sleep."))
+            } else if keepAwake.session != nil {
                 Button {
                     keepAwake.stop()
                 } label: {
@@ -181,6 +190,7 @@ private struct FansCard: View {
         Card(padding: 12) {
             FansGrid(context: context, compact: true)
             if control.fanBlockReason == nil {
+                ScenarioNote(model: context.scenarios, setting: .fans)
                 FanPresetPicker(control: control, presets: [.system, .constant, .custom])
                     .frame(maxWidth: .infinity)
                 let fan = context.settings.stored.fan
@@ -203,16 +213,7 @@ private struct FansCard: View {
 
     private var followLine: String? {
         let fan = context.settings.stored.fan
-        guard fan.preset == .custom, let summary = context.store.sensors.summary else { return nil }
-        let value: Double? = switch fan.sensor {
-        case .cpuAverage: summary.cpuAverage
-        case .cpuHottest: summary.cpuHottest
-        case .gpu: summary.gpu
-        case .ssd: summary.ssd
-        case .battery: summary.battery
-        case .hottest, .custom: summary.hottest
-        }
-        guard let value else { return nil }
+        guard fan.preset == .custom, let value = context.store.sensors.summary?.value(for: fan.sensor) else { return nil }
         return String(localized: "Following \(Format.temperature(value, unit: context.unit))")
     }
 }

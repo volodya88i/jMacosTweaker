@@ -118,10 +118,6 @@ public actor SamplingEngine {
         rearm()
     }
 
-    public var activeSources: Set<SampleSource> {
-        Set(plan.intervals.keys)
-    }
-
     private func replan() {
         let live = paused ? [] : Array(demands.values) + ownedDemands.values.flatMap { $0 }
         plan.update(demands: live, multiplier: multiplier, now: now)

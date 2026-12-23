@@ -496,17 +496,12 @@ public final class ControlCore: @unchecked Sendable {
     private static func controlValue(_ sensor: ControlSensor, readings: [SensorReading], summary: TemperatureSummary) -> Double? {
         let value: Double?
         switch sensor {
-        case .cpuAverage: value = summary.cpuAverage
-        case .cpuHottest: value = summary.cpuHottest
-        case .gpu: value = summary.gpu
-        case .ssd: value = summary.ssd
-        case .battery: value = summary.battery
-        case .hottest: value = summary.hottest
         case let .custom(ids, useAverage):
             let wanted = Set(ids)
             let values = readings.filter { wanted.contains($0.id.rawValue) }.map(\.value)
             guard !values.isEmpty else { return nil }
             value = useAverage ? values.reduce(0, +) / Double(values.count) : values.max()
+        default: value = summary.value(for: sensor)
         }
         guard let value, SensorCatalog.isPlausible(value, kind: .temperature) else { return nil }
         return value

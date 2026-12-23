@@ -11,7 +11,7 @@ struct BatteryPage: View {
                 Card {
                     BatteryHero(model: model, battery: battery, limit: context.control.nativeChargeLimit)
                 }
-                HStack(alignment: .top, spacing: 14) {
+                EvenGrid(minimum: 280) {
                     VStack(spacing: 14) {
                         ChargeLimitSection(context: context, battery: battery)
                         ChargePauseCard(context: context)

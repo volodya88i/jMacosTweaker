@@ -60,6 +60,12 @@ the app.
 `PreferenceStoring`, which is the real preference service or a mock. `TweaksModel` in the app adds restarts, the password
 dialog and Keep Awake. Energy modes go App -> XPC -> `EnergyControl` -> `pmset` -> read-back.
 
+## Scenarios
+
+`ScenarioRules` in Core decides, from the owner's list and the state of the Mac, which scenario sets the fans, Keep Awake and
+the energy mode. `ScenarioModel` in the app listens for system events and applies the result as a layer over the settings,
+which it never changes. The energy mode from before is written to disk first, because macOS stores that one.
+
 ## Data flow
 
 ```

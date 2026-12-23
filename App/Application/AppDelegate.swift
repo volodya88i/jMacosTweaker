@@ -23,7 +23,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private lazy var control = ControlModel(settings: settings, store: store)
     private lazy var updates = UpdateChecker(settings: settings, defaults: AppDelegate.settingsDefaults)
     private lazy var tweaks = TweaksModel(control: control, defaults: AppDelegate.settingsDefaults)
-    private lazy var context = AppContext(settings: settings, store: store, control: control, updates: updates, tweaks: tweaks)
+    private lazy var scenarios = ScenarioModel(settings: settings, control: control, tweaks: tweaks, defaults: AppDelegate.settingsDefaults)
+    private lazy var context = AppContext(
+        settings: settings, store: store, control: control, updates: updates, tweaks: tweaks, scenarios: scenarios
+    )
     private lazy var alerts = AlertManager(settings: settings, store: store)
     private let panels = PanelController()
     private var menuBar: MenuBarController?
@@ -54,11 +57,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         alerts.chargeLimit = { [weak self] in self?.control.nativeChargeLimit }
         alerts.settingsChanged()
         updates.settingsChanged()
+        // Before the helper is asked for the first time, so the first request is already the scenario's.
+        scenarios.start()
         control.start()
         tweaks.efficiency.restart()
         trackSettings()
         installSystemObservers()
-        if !settings.stored.hasCompletedOnboarding, !CommandLine.arguments.contains("--snapshots") {
+        if settings.showsOnboarding {
             showWindow(.dashboard)
         }
         #if DEBUG
@@ -93,6 +98,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             item(String(localized: "Paste"), #selector(NSText.paste(_:)), "v"),
             item(String(localized: "Select All"), #selector(NSText.selectAll(_:)), "a")
         ]))
+        let sidebar = item(String(localized: "Toggle Sidebar"), #selector(toggleSidebarFromMenu), "s")
+        sidebar.keyEquivalentModifierMask = [.control, .command]
+        main.addItem(menu(String(localized: "View"), [sidebar]))
         main.addItem(menu(String(localized: "Window"), [
             item(String(localized: "Minimize"), #selector(NSWindow.performMiniaturize(_:)), "m"),
             item(String(localized: "Close"), #selector(NSWindow.performClose(_:)), "w")
@@ -110,6 +118,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         tweaks.efficiency.releaseAll()
     }
 
+    /// An energy mode set by a scenario belongs to macOS and would outlast this app, so quitting waits for it to be put
+    /// back, for 3 s at most. If that fails it happens at the next launch.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard scenarios.mustRestoreEnergy else { return .terminateNow }
+        var answered = false
+        func answer() {
+            guard !answered else { return }
+            answered = true
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        Task {
+            await scenarios.restoreEnergy()
+            answer()
+        }
+        Task {
+            try? await Task.sleep(for: .seconds(3))
+            answer()
+        }
+        return .terminateLater
+    }
+
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
 
     /// Re-arms after each change, so settings edits update the menu bar without any polling.
@@ -124,6 +153,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.alerts.settingsChanged()
                 self.control.settingsChanged()
                 self.updates.settingsChanged()
+                self.scenarios.settingsChanged()
                 self.trackSettings()
             }
         }
@@ -133,7 +163,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func applyAppearance() {
         let wanted: NSAppearance.Name? = switch settings.stored.appearance {
         case .system: nil
-        case .dark: .darkAqua
+        case .dark, .darker, .oled: .darkAqua
         case .light: .aqua
         }
         guard NSApp.appearance?.name != wanted else { return }
@@ -142,7 +172,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func openPanel(_ module: Module?, anchor: NSStatusBarButton) {
         let context = context
-        panels.toggle(module: module, anchor: anchor) {
+        panels.toggle(module: module, anchor: anchor, solid: context.surfaces != nil) {
             PanelRoot(context: context, module: module)
         }
     }
@@ -162,6 +192,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: String(localized: "Quit"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         NSMenu.popUpContextMenu(menu, with: NSApp.currentEvent ?? NSEvent(), for: button)
+    }
+
+    /// Reached through the responder chain, whose last stop is the app's delegate.
+    @objc private func toggleSidebarFromMenu() {
+        context.toggleSidebar()
     }
 
     @objc private func openFromMenu() {
@@ -201,13 +236,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Power source changes arrive from the OS, so a plug or unplug shows at once without faster polling.
     private func installPowerSourceObserver() {
-        let context = Unmanaged.passUnretained(store.engine).toOpaque()
+        // The delegate lives as long as the app.
         guard let source = IOPSNotificationCreateRunLoopSource({ pointer in
             guard let pointer else { return }
-            let engine = Unmanaged<SamplingEngine>.fromOpaque(pointer).takeUnretainedValue()
-            Task { await engine.expedite(.battery) }
-        }, context)?.takeRetainedValue() else { return }
+            let delegate = Unmanaged<AppDelegate>.fromOpaque(pointer).takeUnretainedValue()
+            MainActor.assumeIsolated { delegate.powerSourceChanged() }
+        }, Unmanaged.passUnretained(self).toOpaque())?.takeRetainedValue() else { return }
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .defaultMode)
         powerSource = source
+    }
+
+    private func powerSourceChanged() {
+        let engine = store.engine
+        Task { await engine.expedite(.battery) }
+        scenarios.conditionsMayHaveChanged()
     }
 }

@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.3.3 - 2026-12-23
+
+- **Scenarios**, a new page. While something is true, such as an app being open or in front, the Mac running from its
+  battery, an external display being connected, or a time of day, a scenario sets the fans, keeps the Mac awake or changes
+  the energy mode. Your own settings are not touched and count again when it ends. A change by hand wins until then, and
+  quitting the app puts the energy mode back. Fans and energy modes need the helper.
+- **Two darker appearances**, in Settings, Appearance. Darker has a near-black background. OLED is black throughout, in the
+  window, the sidebar and the menu bar popovers. System, Light and Dark look as before.
+- **The sidebar folds away**, with the button beside the window buttons, View > Toggle Sidebar or Control-Command-S. The
+  button stays in one place. A window that gets too narrow folds the sidebar by itself and brings it back when there is
+  room again; opening it in a narrow window widens the window. The choice is kept for the next start.
+- **The window can no longer be made too small.** Its minimum size was lost as soon as it opened, so a narrow window cut
+  off the sidebar and the right edge. It now stops at 520 × 520 points, and the sidebar needs 761.
+- **Cards fill the row.** The CPU, GPU, Memory and Power cards on Overview are four in a row or two and two, never with a
+  gap at the end or one card alone. In a narrow window the cards on Performance, Battery and Tweaks and the fan modes move
+  below each other instead of cutting off their text, and glide to their new places.
+- **Even stripes on Sensors.** Every group is one card with rounded corners only at its ends, and nothing is striped below
+  the last row. The column titles stay in view in every group while scrolling. Readings in watts now line up with the others.
+- **Curves can follow the average of the P-cores**, beside the hottest sensor, CPU, GPU, SSD and battery. While the P-cores
+  are powered down, the CPU average stands in. The helper has to be updated for this version.
+- Tweaks opens about twice as fast.
+
 ## 0.3.2 - 2026-12-23
 
 - **Fans can stop with a custom curve.** Where the curve lies at 0%, macOS has the fans, as in Auto, and turns them off when

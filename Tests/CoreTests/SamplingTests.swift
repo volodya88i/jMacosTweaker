@@ -337,6 +337,7 @@ final class SensorCatalogTests: XCTestCase {
         let summary = TemperatureSummary.make(readings: readings) { groups[$0] }
         XCTAssertEqual(summary.cpuHottest, 60)
         XCTAssertEqual(summary.cpuAverage, 50)
+        XCTAssertEqual(summary.performanceAverage, 60)
         XCTAssertEqual(summary.hottest, 70)
         XCTAssertNil(summary.ssd)
     }

@@ -1,4 +1,5 @@
 import Foundation
+import Shared
 
 public enum SensorKind: String, Codable, Hashable, Sendable {
     case temperature
@@ -12,15 +13,6 @@ public enum SensorKind: String, Codable, Hashable, Sendable {
         case .voltage: 0.01...60
         case .current: 0.0001...100
         case .power: 0...1000
-        }
-    }
-
-    public var unit: String {
-        switch self {
-        case .temperature: "°C"
-        case .voltage: "V"
-        case .current: "A"
-        case .power: "W"
         }
     }
 }
@@ -223,13 +215,16 @@ public enum SensorPlausibility {
 public struct TemperatureSummary: Hashable, Sendable {
     public let cpuHottest: Double?
     public let cpuAverage: Double?
+    /// Nil while every performance core is powered down.
+    public let performanceAverage: Double?
     public let gpu: Double?
     public let ssd: Double?
     public let battery: Double?
 
-    public init(cpuHottest: Double?, cpuAverage: Double?, gpu: Double?, ssd: Double?, battery: Double?) {
+    public init(cpuHottest: Double?, cpuAverage: Double?, performanceAverage: Double? = nil, gpu: Double?, ssd: Double?, battery: Double?) {
         self.cpuHottest = cpuHottest
         self.cpuAverage = cpuAverage
+        self.performanceAverage = performanceAverage
         self.gpu = gpu
         self.ssd = ssd
         self.battery = battery
@@ -237,10 +232,16 @@ public struct TemperatureSummary: Hashable, Sendable {
 
     public static func make(readings: [SensorReading], groupOf: (SensorID) -> SensorGroup?) -> TemperatureSummary {
         var cpuSum = 0.0, cpuCount = 0.0
+        var performanceSum = 0.0, performanceCount = 0.0
         var cpuMax: Double?, gpuMax: Double?, ssdMax: Double?, batteryMax: Double?
         for reading in readings {
-            switch groupOf(reading.id) {
+            let group = groupOf(reading.id)
+            switch group {
             case .cpuPerformance, .cpuEfficiency:
+                if group == .cpuPerformance {
+                    performanceSum += reading.value
+                    performanceCount += 1
+                }
                 cpuSum += reading.value
                 cpuCount += 1
                 cpuMax = Swift.max(cpuMax ?? reading.value, reading.value)
@@ -257,10 +258,25 @@ public struct TemperatureSummary: Hashable, Sendable {
         return TemperatureSummary(
             cpuHottest: cpuMax,
             cpuAverage: cpuCount > 0 ? cpuSum / cpuCount : nil,
+            performanceAverage: performanceCount > 0 ? performanceSum / performanceCount : nil,
             gpu: gpuMax,
             ssd: ssdMax,
             battery: batteryMax
         )
+    }
+
+    /// What a fan curve that follows this sensor goes by. A custom sensor is not part of a summary, so the hottest stands in.
+    public func value(for sensor: ControlSensor) -> Double? {
+        switch sensor {
+        case .cpuAverage: cpuAverage
+        // Idle performance cores power down and stop reporting. That means cool, not a lost sensor.
+        case .performanceAverage: performanceAverage ?? cpuAverage
+        case .cpuHottest: cpuHottest
+        case .gpu: gpu
+        case .ssd: ssd
+        case .battery: battery
+        case .hottest, .custom: hottest
+        }
     }
 
     /// Hottest of everything known, for the status line and the Temperature module.

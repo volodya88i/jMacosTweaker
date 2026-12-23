@@ -27,6 +27,13 @@ enum Tokens {
         static let cardPadding: CGFloat = 14
         static let pagePadding: CGFloat = 20
         static let panelWidth: CGFloat = 368
+        static let sidebarMaximum: CGFloat = 240
+        /// The narrowest a page may get. Every page has to fit into it.
+        static let pageMinimum: CGFloat = 520
+        /// The window can be as narrow as one page. The sidebar folds away before that.
+        static let windowMinimum = NSSize(width: pageMinimum, height: 520)
+        /// Room for the widest sidebar beside the narrowest page, so neither is ever cut off.
+        static let sidebarNeeds: CGFloat = sidebarMaximum + pageMinimum + 1
     }
 }
 
@@ -48,7 +55,35 @@ extension NSColor {
     }
 }
 
+/// Solid colors for the appearances macOS does not have. Both sit on the system's dark appearance, so text, controls and
+/// state colors stay the system's own. Only the fills change.
+struct Surfaces: Equatable {
+    let page: Color
+    let card: Color
+    /// A hairline around cards, because fills this dark are hard to tell apart.
+    let edge: Color
+
+    static let darker = Surfaces(page: gray(0.063), card: gray(0.098), edge: .white.opacity(0.04))
+    /// Page and sidebar pixels are off on an OLED screen.
+    static let oled = Surfaces(page: gray(0), card: gray(0.055), edge: .white.opacity(0.09))
+
+    private static func gray(_ value: Double) -> Color { Color(.sRGB, white: value) }
+}
+
+extension AppearanceChoice {
+    /// Nil for the system appearances, which use system colors and materials.
+    var surfaces: Surfaces? {
+        switch self {
+        case .system, .light, .dark: nil
+        case .darker: .darker
+        case .oled: .oled
+        }
+    }
+}
+
 extension EnvironmentValues {
+    /// Set at the root of each window or panel. Nil means system colors.
+    @Entry var surfaces: Surfaces?
     /// The data tint, resolved once at the root of each window or panel.
     @Entry var dataTint: Color = .accentColor
 }

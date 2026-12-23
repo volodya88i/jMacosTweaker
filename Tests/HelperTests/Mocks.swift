@@ -124,6 +124,7 @@ final class MemoryStore: KeyValueStore, @unchecked Sendable {
 final class MockInputs: ControlInputs, @unchecked Sendable {
     var fanLimits: [Int: FanLimits] = [0: FanLimits(minimum: 2317, maximum: 7826), 1: FanLimits(minimum: 2317, maximum: 7826)]
     var cpu: Double? = 50
+    var performance: Double?
     var gpu: Double? = 40
     var ssd: Double? = 30
     var batteryTemperature: Double? = 25
@@ -139,7 +140,7 @@ final class MockInputs: ControlInputs, @unchecked Sendable {
     }
 
     func summary(_ readings: [SensorReading]) -> TemperatureSummary {
-        TemperatureSummary(cpuHottest: cpu, cpuAverage: cpu, gpu: gpu, ssd: ssd, battery: batteryTemperature)
+        TemperatureSummary(cpuHottest: cpu, cpuAverage: cpu, performanceAverage: performance, gpu: gpu, ssd: ssd, battery: batteryTemperature)
     }
 
     func battery() -> ChargeInputs {

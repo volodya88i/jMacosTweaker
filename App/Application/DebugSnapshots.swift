@@ -11,7 +11,24 @@ enum DebugSnapshots {
         let arguments = CommandLine.arguments
         if arguments.contains("--open-window") { context.openWindow(.dashboard) }
         if arguments.contains("--benchmark") { Task { await benchmark(context: context) } }
+        if let flag = arguments.firstIndex(of: "--scenarios"), arguments.indices.contains(flag + 1), arguments.contains("--settings-suite") {
+            Task { await scenarios(context: context, to: URL(fileURLWithPath: arguments[flag + 1])) }
+        }
         if arguments.contains("--steady") { Task { await steady(context: context) } }
+        // `--theme oled` and so on. Saved like any choice, so only for a separate `--settings-suite`.
+        if let flag = arguments.firstIndex(of: "--theme"), arguments.indices.contains(flag + 1), arguments.contains("--settings-suite"),
+           let choice = AppearanceChoice(rawValue: arguments[flag + 1]) {
+            settings.stored.appearance = choice
+        }
+        if let flag = arguments.firstIndex(of: "--sizes"), arguments.indices.contains(flag + 1) {
+            Task { await sizes(context: context, to: URL(fileURLWithPath: arguments[flag + 1])) }
+        }
+        if let flag = arguments.firstIndex(of: "--sidebar"), arguments.indices.contains(flag + 1) {
+            Task { await sidebar(context: context, to: URL(fileURLWithPath: arguments[flag + 1])) }
+        }
+        if let flag = arguments.firstIndex(of: "--looks"), arguments.indices.contains(flag + 1) {
+            Task { await looks(context: context, to: URL(fileURLWithPath: arguments[flag + 1])) }
+        }
         guard let flag = arguments.firstIndex(of: "--snapshots"), arguments.indices.contains(flag + 1) else { return }
         let directory = URL(fileURLWithPath: arguments[flag + 1])
         // macOS may serve a cached icon for this bundle identifier; the catalog holds the one this build ships.
@@ -36,7 +53,7 @@ enum DebugSnapshots {
             let appearance = NSAppearance(named: name)
             for section in WindowSection.allCases where context.isAvailable(section) && only?.contains(section.rawValue) ?? true {
                 // Its own context, because the page on show is part of it.
-                let own = AppContext(settings: context.settings, store: context.store, control: context.control, updates: context.updates, tweaks: context.tweaks)
+                let own = AppContext(settings: context.settings, store: context.store, control: context.control, updates: context.updates, tweaks: context.tweaks, scenarios: context.scenarios)
                 own.section = section
                 let controller = NSHostingController(rootView: RootView(context: own))
                 controller.sceneBridgingOptions = [.toolbars]
@@ -151,6 +168,169 @@ enum DebugSnapshots {
         NSApp.terminate(nil)
     }
 
+    /// `--sizes <dir>` puts the real window through a range of widths, from below its minimum to very wide, and reports
+    /// what it allows and whether the columns fit. `--only` picks the pages. One picture per page and width.
+    private static func sizes(context: AppContext, to directory: URL) async {
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        var pages = WindowSection.allCases.filter(context.isAvailable)
+        if let flag = CommandLine.arguments.firstIndex(of: "--only"), CommandLine.arguments.indices.contains(flag + 1) {
+            let only = Set(CommandLine.arguments[flag + 1].split(separator: ",").map(String.init))
+            pages = pages.filter { only.contains($0.rawValue) }
+        }
+        setlinebuf(stdout)
+        var widths = [500.0, 760, 900, 1000, 1280, 1500]
+        if let flag = CommandLine.arguments.firstIndex(of: "--widths"), CommandLine.arguments.indices.contains(flag + 1) {
+            widths = CommandLine.arguments[flag + 1].split(separator: ",").compactMap { Double($0) }
+        }
+        func columns(_ view: NSView) -> [NSRect] {
+            if let split = view as? NSSplitView { return split.arrangedSubviews.map { $0.convert($0.bounds, to: nil) } }
+            return view.subviews.lazy.map(columns).first { !$0.isEmpty } ?? []
+        }
+        context.openWindow(pages.first ?? .dashboard)
+        guard let window = NSApp.windows.first(where: { $0.title == context.section.title }) else { return }
+        try? await Task.sleep(for: .seconds(6))
+        for page in pages {
+            context.section = page
+            for width in widths {
+                let asked = NSRect(x: 40, y: 80, width: width, height: 760)
+                let allowed = NSSize(width: max(asked.width, window.minSize.width), height: max(asked.height, window.minSize.height))
+                window.setFrame(NSRect(origin: asked.origin, size: allowed), display: true)
+                try? await Task.sleep(for: .milliseconds(700))
+                let parts = columns(window.contentView?.superview ?? NSView()).map { "\(Int($0.minX))…\(Int($0.maxX))" }
+                print("\(page.rawValue) asked \(Int(width)) got \(Int(window.frame.width)) min \(Int(window.minSize.width)) columns \(parts)")
+                let url = directory.appendingPathComponent("\(page.rawValue)-\(Int(width)).png")
+                if CommandLine.arguments.contains("--live") {
+                    // As the screen shows it, with glass and materials, and only this window. Needs the permission.
+                    await capture(window, to: url)
+                } else if let view = window.contentView?.superview {
+                    write(view, to: url)
+                }
+            }
+        }
+        NSApp.terminate(nil)
+    }
+
+    /// `--looks <dir>` switches the open window through every appearance, as the picker does, and opens the overview
+    /// popover in each. Captured from the screen. Needs a separate `--settings-suite`, because it changes the setting.
+    private static func looks(context: AppContext, to directory: URL) async {
+        guard CommandLine.arguments.contains("--settings-suite") else { return }
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        context.openWindow(.dashboard)
+        guard let window = NSApp.windows.first(where: { $0.title == context.section.title }), let anchor = window.contentView else { return }
+        window.setFrame(NSRect(x: 40, y: 80, width: 900, height: 760), display: true)
+        try? await Task.sleep(for: .seconds(5))
+        for choice in AppearanceChoice.allCases {
+            context.settings.stored.appearance = choice
+            try? await Task.sleep(for: .seconds(1))
+            await capture(window, to: directory.appendingPathComponent("\(choice.rawValue)-window.png"))
+            let panels = PanelController()
+            panels.toggle(module: nil, anchor: anchor, solid: context.surfaces != nil) { PanelRoot(context: context, module: nil) }
+            try? await Task.sleep(for: .seconds(1.5))
+            if let popover = window.childWindows?.last {
+                await capture(popover, to: directory.appendingPathComponent("\(choice.rawValue)-popover.png"))
+            }
+            panels.close()
+            try? await Task.sleep(for: .milliseconds(400))
+        }
+        NSApp.terminate(nil)
+    }
+
+    /// `--scenarios <dir>` shows the scenarios of the settings suite at work: the page, the editor of each, and the pages
+    /// whose settings one decides. Then changes the fan mode by hand, which has to win. Run it with `--preview-controls`.
+    private static func scenarios(context: AppContext, to directory: URL) async {
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        setlinebuf(stdout)
+        context.openWindow(.scenarios)
+        guard let window = NSApp.windows.first(where: { $0.title == context.section.title }) else { return }
+        window.setFrame(NSRect(x: 40, y: 80, width: 900, height: 760), display: true)
+        try? await Task.sleep(for: .seconds(4))
+        func report(_ step: String) {
+            let outcome = context.scenarios.outcome
+            let fan = context.control.buildFanRequest().policies[0]
+            print("\(step): active \(context.scenarios.active.map(\.name)), awake \(context.scenarios.awake.session != nil), energy \(String(describing: outcome.energy?.value)), fans \(String(describing: fan)), own mode \(context.settings.stored.fan.preset)")
+        }
+        report("start")
+        await capture(window, to: directory.appendingPathComponent("page.png"))
+        for (index, scenario) in context.settings.stored.scenarios.enumerated() {
+            NotificationCenter.default.post(name: ScenariosPage.editForDebugging, object: scenario.id)
+            try? await Task.sleep(for: .seconds(1.2))
+            if let sheet = window.attachedSheet {
+                await capture(sheet, to: directory.appendingPathComponent("editor-\(index).png"))
+            }
+            NotificationCenter.default.post(name: ScenariosPage.editForDebugging, object: nil)
+            try? await Task.sleep(for: .seconds(0.8))
+        }
+        for section in [WindowSection.dashboard, .fans, .tweaks] {
+            context.section = section
+            try? await Task.sleep(for: .seconds(1))
+            await capture(window, to: directory.appendingPathComponent("\(section.rawValue).png"))
+        }
+        let panels = PanelController()
+        if let anchor = window.contentView {
+            panels.toggle(module: .fans, anchor: anchor, solid: context.surfaces != nil) { PanelRoot(context: context, module: .fans) }
+            try? await Task.sleep(for: .seconds(1.5))
+            if let popover = window.childWindows?.last { await capture(popover, to: directory.appendingPathComponent("popover.png")) }
+            panels.close()
+        }
+        context.control.select(preset: .custom)
+        report("fan mode chosen by hand")
+        context.scenarios.takeOver(.awake)
+        report("awake ended by hand")
+        let all = context.settings.stored.scenarios
+        context.settings.stored.scenarios = []
+        try? await Task.sleep(for: .milliseconds(200))
+        report("scenarios deleted")
+        context.settings.stored.scenarios = all
+        try? await Task.sleep(for: .milliseconds(200))
+        report("scenarios back")
+        NSApp.terminate(nil)
+    }
+
+    /// `--sidebar <dir>` hides and shows the sidebar at several widths. Reports how evenly the frames came and takes
+    /// pictures on the way.
+    private static func sidebar(context: AppContext, to directory: URL) async {
+        setlinebuf(stdout)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        var pages: [WindowSection] = [.dashboard, .fans, .settings]
+        if let flag = CommandLine.arguments.firstIndex(of: "--only"), CommandLine.arguments.indices.contains(flag + 1) {
+            pages = CommandLine.arguments[flag + 1].split(separator: ",").compactMap { WindowSection(rawValue: String($0)) }
+        }
+        var widths = [500.0, 800, 1080]
+        if let flag = CommandLine.arguments.firstIndex(of: "--widths"), CommandLine.arguments.indices.contains(flag + 1) {
+            widths = CommandLine.arguments[flag + 1].split(separator: ",").compactMap { Double($0) }
+        }
+        context.openWindow(pages[0])
+        guard let window = NSApp.windows.first(where: { $0.title == context.section.title }) else { return }
+        try? await Task.sleep(for: .seconds(5))
+        let meter = FrameMeter()
+        for page in pages {
+            context.section = page
+            for width in widths {
+                window.setFrame(NSRect(x: 40, y: 80, width: width, height: 760), display: true)
+                try? await Task.sleep(for: .seconds(1))
+                for step in ["1", "2"] {
+                    meter.start(in: window)
+                    context.toggleSidebar()
+                    if CommandLine.arguments.contains("--live") {
+                        for shot in 0..<4 { await capture(window, to: directory.appendingPathComponent("\(page.rawValue)-\(Int(width))-\(step)-\(shot).png")) }
+                    }
+                    try? await Task.sleep(for: .milliseconds(700))
+                    print("\(page.rawValue) \(Int(width)) toggle \(step): visible \(context.sidebar.isVisible), window \(Int(window.frame.width)), \(meter.stop())")
+                }
+            }
+        }
+        NSApp.terminate(nil)
+    }
+
+    /// One window as the screen shows it. Needs the screen recording permission.
+    private static func capture(_ window: NSWindow, to url: URL) async {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        process.arguments = ["-x", "-o", "-l\(window.windowNumber)", url.path]
+        try? process.run()
+        while process.isRunning { try? await Task.sleep(for: .milliseconds(50)) }
+    }
+
     private static func renderWidgets(to url: URL) {
         let history: [Float] = [8, 9, 12, 18, 30, 26, 14, 11, 16, 22, 19, 12]
         var entries: [WidgetView.Entry] = []
@@ -178,6 +358,41 @@ enum DebugSnapshots {
         try? bitmap.representation(using: .png, properties: [:])?.write(to: url)
     }
 }
+/// Times the display's frames as the main thread gets them, and follows the left edge of the page.
+@MainActor
+final class FrameMeter: NSObject {
+    private var link: CADisplayLink?
+    private var times: [CFTimeInterval] = []
+    private var edges: [Int] = []
+    private weak var window: NSWindow?
+
+    func start(in window: NSWindow) {
+        self.window = window
+        times = []
+        edges = []
+        link = window.contentView?.displayLink(target: self, selector: #selector(tick))
+        link?.add(to: .main, forMode: .common)
+    }
+
+    @objc private func tick(_ link: CADisplayLink) {
+        times.append(link.timestamp)
+        func split(_ view: NSView) -> NSSplitView? {
+            (view as? NSSplitView) ?? view.subviews.lazy.compactMap(split).first
+        }
+        if let page = window?.contentView.flatMap(split)?.arrangedSubviews.last {
+            edges.append(Int(page.convert(page.bounds, to: nil).minX))
+        }
+    }
+
+    func stop() -> String {
+        link?.invalidate()
+        let gaps = zip(times.dropFirst(), times).map { ($0 - $1) * 1000 }
+        let late = gaps.filter { $0 > 12.5 }.count
+        return String(format: "%d frames, worst gap %.0f ms, %d over 12 ms, edge ", gaps.count, gaps.max() ?? 0, late)
+            + edges.reduce(into: [Int]()) { if $0.last != $1 { $0.append($1) } }.map(String.init).joined(separator: " ")
+    }
+}
+
 /// Measures how late the main queue answers. Debug builds only.
 final class StallMonitor: @unchecked Sendable {
     private let lock = NSLock()
