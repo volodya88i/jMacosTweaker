@@ -28,6 +28,14 @@ public final class ControlCore: @unchecked Sendable {
         /// After the app disconnects, fans return to system control this soon. Invariant 3.
         public var disconnectGrace: TimeInterval = 5
         public var heartbeatTimeout: TimeInterval = 20
+        /// A gap between ticks longer than this means the helper itself was held up, not the app.
+        public var stallThreshold: TimeInterval = 4
+        /// Time the app then gets to be heard, once per silence.
+        public var stallGrace: TimeInterval = 10
+        /// A curve gives the fans back to macOS this far below the point where it took them, once that has lasted this
+        /// long. Taking over spins the fans up from a stop, so going back and forth would be heard.
+        public var autoReturnMargin = 5.0
+        public var autoReturnHold: TimeInterval = 60
         public var sensorStaleAfter: TimeInterval = 5
         /// Consecutive ticks a fan may differ from what was written before control is given up.
         public var maxReasserts = 5
@@ -65,6 +73,10 @@ public final class ControlCore: @unchecked Sendable {
     private var journal = RestoreJournal()
     private var lastHeartbeat: TimeInterval?
     private var disconnectedAt: TimeInterval?
+    private var lastTick: TimeInterval?
+    /// Set once after the helper was held up, and cleared by the next heartbeat, so it can never add up.
+    private var graceUntil: TimeInterval?
+    private var appWentSilent = false
     private var lastGoodSensor: TimeInterval?
     private var lastGoodValue: Double?
     /// Last time the supervisor had a CPU or GPU temperature to judge.
@@ -84,6 +96,11 @@ public final class ControlCore: @unchecked Sendable {
     private var controlFilter = SpikeFilter(window: FanResponse.normal.spikeWindow)
     /// The hottest CPU or GPU temperature with short spikes removed, for the macOS floor.
     private var floorFilter = SpikeFilter(window: FanResponse.normal.spikeWindow)
+    /// The takeover temperature while every curve is at its bottom and macOS has the fans.
+    private var autoUntil: Double?
+    /// False right after a request, when a cool Mac goes to macOS control at once.
+    private var autoDecided = false
+    private var coolSince: TimeInterval?
     private var clockNow: TimeInterval = 0
     public private(set) var lastError: String?
 
@@ -146,6 +163,7 @@ public final class ControlCore: @unchecked Sendable {
 
     public func heartbeat(now: TimeInterval) {
         lastHeartbeat = now
+        graceUntil = nil
     }
 
     public func applyFans(_ request: FanRequest, now: TimeInterval) -> Result<Void, RequestError> {
@@ -159,7 +177,10 @@ public final class ControlCore: @unchecked Sendable {
         supervisor.configure(validated.protection ?? .standard)
         fanFaulted = false
         lastError = nil
+        appWentSilent = false
         lastHeartbeat = now
+        lastTick = nil
+        graceUntil = nil
         lastGoodSensor = now
         lastSupervisedAt = now
         clockNow = now
@@ -188,6 +209,7 @@ public final class ControlCore: @unchecked Sendable {
     /// Everything back to system control. Also the panic button and the uninstall path.
     public func restoreDefaults() {
         fanRequest = nil
+        appWentSilent = false
         chargeRequest = .off
         chargeStore.remove()
         fanFaulted = false
@@ -216,6 +238,8 @@ public final class ControlCore: @unchecked Sendable {
 
     public func didWake(now: TimeInterval) {
         asleep = false
+        lastTick = nil
+        graceUntil = nil
         lastGoodSensor = now
         lastSupervisedAt = now
         lastHeartbeat = now
@@ -238,13 +262,18 @@ public final class ControlCore: @unchecked Sendable {
             fansUnderControl: manualFans.sorted(),
             targets: targets,
             supervisorReason: supervisor.reason,
-            lastError: lastError
+            lastError: lastError,
+            appWentSilent: appWentSilent,
+            autoUntil: fanRequestIsActive ? autoUntil : nil
         )
     }
 
     private func resetCurveState() {
         ramps = [:]
         curveGoals = [:]
+        autoUntil = nil
+        autoDecided = false
+        coolSince = nil
         let window = (fanRequest?.response ?? .normal).spikeWindow
         controlFilter = SpikeFilter(window: window)
         floorFilter = SpikeFilter(window: window)
@@ -262,6 +291,9 @@ public final class ControlCore: @unchecked Sendable {
     public func tick(now: TimeInterval) {
         guard !asleep else { return }
         clockNow = now
+        // Heartbeats wait in the same queue as this tick. After a hold-up they may not have been read yet.
+        if let lastTick, now - lastTick > timing.stallThreshold, graceUntil == nil { graceUntil = now + timing.stallGrace }
+        lastTick = now
         var wantsAllSensors = false
         if case .custom = fanRequest?.sensor { wantsAllSensors = true }
         let readings = inputs.readings(full: wantsAllSensors)
@@ -290,6 +322,7 @@ public final class ControlCore: @unchecked Sendable {
         if let reason = staleControllerReason(now: now) {
             releaseAllFans()
             fanRequest = nil
+            appWentSilent = true
             lastError = reason
             return
         }
@@ -334,6 +367,15 @@ public final class ControlCore: @unchecked Sendable {
             } else {
                 control = lastGoodValue
             }
+        }
+
+        if let control { decideAuto(request, control: control, boosting: boosting, now: now) }
+        if autoUntil != nil {
+            // Every tick until nothing is left to undo, like any other hand-back.
+            if !manualFans.isEmpty || !journal.isEmpty { releaseAllFans() }
+            ramps = [:]
+            curveGoals = [:]
+            return
         }
 
         for fan in inputs.fanLimits.keys.sorted() {
@@ -382,6 +424,40 @@ public final class ControlCore: @unchecked Sendable {
         }
     }
 
+    /// At the bottom of a curve macOS has the fans, so they can stop. Never weaker than macOS, because it is macOS.
+    /// Only when every controlled fan is there: the unlock is shared, and with it on, firmware keeps all fans turning.
+    private func decideAuto(_ request: FanRequest, control: Double, boosting: Bool, now: TimeInterval) {
+        var limit = Double.infinity
+        for (fan, policy) in request.policies where policy != .system && inputs.fanLimits[fan] != nil {
+            guard case let .curve(curve) = policy, let end = CurveMath.autoLimit(curve) else {
+                autoUntil = nil
+                return
+            }
+            limit = min(limit, end)
+        }
+        guard limit.isFinite, !boosting else {
+            autoUntil = nil
+            coolSince = nil
+            return
+        }
+        defer { autoDecided = true }
+        if autoUntil != nil || !autoDecided {
+            autoUntil = control <= limit ? limit : nil
+            coolSince = nil
+            return
+        }
+        guard control <= limit - timing.autoReturnMargin else {
+            coolSince = nil
+            return
+        }
+        let since = coolSince ?? now
+        coolSince = since
+        if now - since >= timing.autoReturnHold {
+            autoUntil = limit
+            coolSince = nil
+        }
+    }
+
     /// Firmware or another tool can take a fan back after a write has been confirmed. Observed on Mac16,8: `F1Md` fell
     /// to 0 just after unlocking. So what we hold is re-read every tick, re-asserted a few times, then given up on.
     private func verifyHeldFans() {
@@ -411,7 +487,7 @@ public final class ControlCore: @unchecked Sendable {
         if let disconnectedAt, now - disconnectedAt >= timing.disconnectGrace {
             return "The app disconnected, so fans went back to system control."
         }
-        if let lastHeartbeat, now - lastHeartbeat >= timing.heartbeatTimeout {
+        if let lastHeartbeat, now - lastHeartbeat >= timing.heartbeatTimeout, now >= graceUntil ?? 0 {
             return "The app stopped responding, so fans went back to system control."
         }
         return nil

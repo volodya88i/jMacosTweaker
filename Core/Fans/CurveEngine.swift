@@ -38,6 +38,12 @@ public enum CurveMath {
         return last.percent
     }
 
+    /// The bottom of a curve means macOS control, where fans can stop, which manual control cannot do. This is the
+    /// temperature up to which the curve lies at 0%, or nil if it starts higher and so never lets go.
+    public static func autoLimit(_ curve: FanCurve) -> Double? {
+        curve.points.prefix { $0.percent <= 0 }.last?.temperature
+    }
+
     /// The weakest curve allowed, as percent of the fan's range against the hottest CPU or GPU temperature. Modeled on
     /// macOS itself, which keeps fans near their minimum until the high 80s and below half speed at 100 °C (owner report,
     /// 2026-11-18). No request can go below it: the editor keeps points above it, and the helper takes the higher of the

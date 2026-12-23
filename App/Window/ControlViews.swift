@@ -171,6 +171,7 @@ struct HelperSection: View {
         case .needsRepin: (String(localized: "Needs re-pin"), .orange)
         case .notInstalledCopy: (String(localized: "Open the installed copy"), .orange)
         case .outdated: (String(localized: "Outdated"), .orange)
+        case .notResponding where control.isWaitingForHelper: (String(localized: "Starting"), .secondary)
         case .notResponding: (String(localized: "Not responding"), .red)
         case .running: (String(localized: "Running"), .green)
         }
@@ -184,7 +185,7 @@ struct HelperSection: View {
             if let status = control.helper.status {
                 LabeledContent(String(localized: "Protocol"), value: "\(status.protocolVersion)")
             }
-            if control.helper.state != .running {
+            if control.needsHelperInstall {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Fan control and Pause Charging need a small helper that runs as root. Installing copies the app to Applications, installs the helper and pins this build. Do it again after every update.")
                         .foregroundStyle(.secondary)
@@ -267,6 +268,11 @@ struct HelperInstallPanel: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if !allowUnverified, control.keepsTestInstall {
+                Text("Testing mode stays on for this Mac. Removing the helper turns it off.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             if let failure = installer.failure, installer.running == nil {
                 InlineNotice(text: failure, level: .warning)
             }
@@ -318,7 +324,7 @@ struct ChargePauseCard: View {
                 active(pause)
             } else if let reason = control.chargeBlockReason {
                 InlineNotice(text: reason)
-                if control.helper.state != .running, control.helper.state != .checking {
+                if control.needsHelperInstall {
                     HelperInstallPanel(control: control)
                 }
             } else {

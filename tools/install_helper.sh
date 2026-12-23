@@ -1,7 +1,7 @@
 #!/bin/bash
 # Installs the app and its privileged helper. Run it yourself with sudo; the app never asks for your password.
 #
-#   sudo tools/install_helper.sh <path to jMacosTweaker.app> [--allow-unverified-control] [--expect-cdhash <hash>]
+#   sudo tools/install_helper.sh <path to jMacosTweaker.app> [--allow-unverified-control | --verified-only] [--expect-cdhash <hash>]
 #
 # Installs:
 #   /Applications/jMacosTweaker.app                              owned by root, so its identity can be trusted
@@ -13,7 +13,8 @@
 # Undo everything with: sudo tools/uninstall_helper.sh
 #
 # --allow-unverified-control lets the helper write fan and charge keys on a Mac and macOS version where that has not
-# been verified. Only use it for a deliberate on-device test.
+# been verified. Only use it for a deliberate on-device test. Later installs keep it, as long as the Mac model and the
+# macOS major version are the ones it was given for. --verified-only, or removing the helper, takes it away.
 #
 # --expect-cdhash refuses any app but the one with this code hash. The app passes its own, so what gets installed is the
 # build that is running, even if its folder is changed while macOS waits for the password.
@@ -33,14 +34,15 @@ SUPPORT="/Library/Application Support/jMacosTweaker"
 die() { echo "error: $*" >&2; exit 1; }
 
 [ "$(id -u)" -eq 0 ] || die "run this with sudo"
-[ $# -ge 1 ] || die "usage: sudo $0 <path to jMacosTweaker.app> [--allow-unverified-control] [--expect-cdhash <hash>]"
+[ $# -ge 1 ] || die "usage: sudo $0 <path to jMacosTweaker.app> [--allow-unverified-control | --verified-only] [--expect-cdhash <hash>]"
 APP_SOURCE="${1%/}"
 shift
-ALLOW_UNVERIFIED=0
+ALLOW_UNVERIFIED=keep
 EXPECTED_CDHASH=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --allow-unverified-control) ALLOW_UNVERIFIED=1 ;;
+        --verified-only) ALLOW_UNVERIFIED=0 ;;
         --expect-cdhash) [ $# -ge 2 ] || die "--expect-cdhash needs a value"; EXPECTED_CDHASH="$2"; shift ;;
         *) die "unknown option: $1" ;;
     esac
@@ -104,6 +106,8 @@ chmod 755 "$SUPPORT"
 install -o root -g wheel -m 755 "$STAGED_HELPER" "$HELPER_DEST"
 xattr -c "$HELPER_DEST" 2>/dev/null || true
 
+# Interactive, not Background: a background job gets the least processor time exactly when the Mac is busy and hot. Measured
+# with every core taken, a 1 s timer ran 5 times in 20 s as Background and 20 times without that limit.
 # Written here rather than copied, so a file in a user-writable folder can never become a root LaunchDaemon.
 cat > "$PLIST_DEST" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -129,7 +133,7 @@ cat > "$PLIST_DEST" <<PLIST
         <false/>
     </dict>
     <key>ProcessType</key>
-    <string>Background</string>
+    <string>Interactive</string>
 </dict>
 </plist>
 PLIST
@@ -142,13 +146,28 @@ printf '{"cdhash":"%s","path":"%s"}\n' "$CDHASH" "$EXECUTABLE" > "$SUPPORT/pinne
 chown root:wheel "$SUPPORT/pinned-client.json"
 chmod 644 "$SUPPORT/pinned-client.json"
 
+# The flag holds what it was given for, such as "Mac16,5 27", and the helper checks that too. An empty flag is from version
+# 0.3.1 or earlier, which allowed any macOS version.
+FLAG="$SUPPORT/allow-unverified-control"
+THIS_MAC="$(sysctl -n hw.model) $(sw_vers -productVersion | cut -d. -f1)"
+if [ "$ALLOW_UNVERIFIED" = keep ]; then
+    ALLOW_UNVERIFIED=0
+    if [ -f "$FLAG" ]; then
+        GIVEN_FOR="$(cat "$FLAG")"
+        if [ -z "$GIVEN_FOR" ] || [ "$GIVEN_FOR" = "$THIS_MAC" ]; then
+            ALLOW_UNVERIFIED=1
+        else
+            echo "note: unverified control was allowed for $GIVEN_FOR, and this is $THIS_MAC, so it is off again."
+        fi
+    fi
+fi
 if [ "$ALLOW_UNVERIFIED" -eq 1 ]; then
-    touch "$SUPPORT/allow-unverified-control"
-    chown root:wheel "$SUPPORT/allow-unverified-control"
-    chmod 644 "$SUPPORT/allow-unverified-control"
-    echo "note: unverified control is ON. Remove it by running this script again without the flag."
+    printf '%s\n' "$THIS_MAC" > "$FLAG"
+    chown root:wheel "$FLAG"
+    chmod 644 "$FLAG"
+    echo "note: unverified control is ON for $THIS_MAC. Remove it by running this script again with --verified-only."
 else
-    rm -f "$SUPPORT/allow-unverified-control"
+    rm -f "$FLAG"
 fi
 
 for attempt in 1 2 3 4 5; do

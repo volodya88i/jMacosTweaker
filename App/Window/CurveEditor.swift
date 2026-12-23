@@ -104,6 +104,7 @@ struct CurveEditor: View {
         }
 
         drawFloor(in: &context, plot: plot)
+        drawAuto(in: &context, plot: plot)
 
         let points = shown.points.map { position($0, in: size) }
         guard let first = points.first, let last = points.last else { return }
@@ -157,6 +158,17 @@ struct CurveEditor: View {
         // Inside the zone, in its corner, clear of the edge and of curve points at 100 °C.
         let label = context.resolve(Text("macOS minimum").font(.caption2).foregroundStyle(.secondary))
         context.draw(label, at: CGPoint(x: plot.maxX - 14, y: plot.maxY - 3), anchor: .bottomTrailing)
+    }
+
+    /// Where the curve lies at 0%, macOS has the fans.
+    private func drawAuto(in context: inout GraphicsContext, plot: CGRect) {
+        guard let limit = CurveMath.autoLimit(shown) else { return }
+        let end = min(max(Self.x(limit, in: plot), plot.minX), plot.maxX)
+        let band = CGRect(x: plot.minX, y: plot.maxY - 18, width: end - plot.minX, height: 18)
+        context.fill(Path(band), with: .color(.green.opacity(0.16)))
+        let label = context.resolve(Text("Auto").font(.caption2.weight(.medium)).foregroundStyle(.green))
+        guard label.measure(in: band.size).width + 12 < band.width else { return }
+        context.draw(label, at: CGPoint(x: band.minX + 6, y: band.midY - 1), anchor: .leading)
     }
 
     private func drag(_ size: CGSize) -> some Gesture {

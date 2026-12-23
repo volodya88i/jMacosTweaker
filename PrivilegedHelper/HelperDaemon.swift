@@ -17,7 +17,7 @@ final class HelperDaemon: NSObject, NSXPCListenerDelegate, HelperXPC, @unchecked
     private static let messageSystemWillSleep: natural_t = 0xE000_0280
     private static let messageSystemHasPoweredOn: natural_t = 0xE000_0300
 
-    private let queue = DispatchQueue(label: "com.jmacostweaker.helper.control")
+    private let queue = DispatchQueue(label: "com.jmacostweaker.helper.control", qos: .userInitiated)
     /// For `pmset`, a separate program that could take its time. Fans must never wait for it.
     private let energyQueue = DispatchQueue(label: "com.jmacostweaker.helper.energy")
     private let core: ControlCore

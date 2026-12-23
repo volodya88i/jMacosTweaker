@@ -15,6 +15,9 @@ final class ControlModel {
     private(set) var nativeChargeError: String?
     private(set) var nativeChargeChecked = false
 
+    /// The helper has not answered yet, but it is too early to call it broken: a busy Mac can take a minute to start it.
+    private(set) var isWaitingForHelper = false
+
     @ObservationIgnored private let settings: AppSettings
     @ObservationIgnored private let store: MonitorStore
     @ObservationIgnored private var lastExternal: Bool?
@@ -47,17 +50,24 @@ final class ControlModel {
     /// try at launch left the saved fan mode shown as selected while macOS kept control.
     private static let connectDelays: [Double] = [0, 2, 5, 10, 15, 30, 30, 60, 60, 60]
 
+    /// Tries before reinstalling is suggested, about a minute. The rest go on behind that suggestion.
+    private static let patientTries = 6
+
     /// Finds the helper, waiting for it if it is only slow, and asks again for the saved fan mode. Fans never stay manual
     /// across a restart of the app or the helper by themselves.
     private func connect() {
         connecting?.cancel()
         connecting = Task {
-            for delay in Self.connectDelays {
+            for (index, delay) in Self.connectDelays.enumerated() {
+                let patient = index < Self.patientTries
+                if isWaitingForHelper != patient { isWaitingForHelper = patient }
                 if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
                 guard !Task.isCancelled else { return }
                 await refresh()
+                guard !Task.isCancelled else { return }
                 switch helper.state {
                 case .running:
+                    isWaitingForHelper = false
                     // Also when the helper still holds a request, from an app that quit seconds ago: sending one is what
                     // starts the heartbeat, and without that the helper would hand the fans back 20 s later.
                     if wantsFanControl || holdsFanRequest { await sendFans() }
@@ -65,17 +75,23 @@ final class ControlModel {
                 case .checking, .notResponding:
                     continue
                 case .notInstalled, .needsRepin, .notInstalledCopy, .outdated:
+                    isWaitingForHelper = false
                     return
                 }
             }
         }
     }
 
-    /// The helper crashed or was replaced. A helper that keeps restarting is left alone, with fans under macOS control.
+    /// The helper crashed, was replaced, or lost touch with this app. One that keeps doing so is left alone, with fans under
+    /// macOS control.
     private func helperRestarted() {
         let now = Date()
+        // One loss can be reported in two ways.
+        if let last = recentReconnects.last, now.timeIntervalSince(last) < 2 { return }
         recentReconnects = recentReconnects.filter { now.timeIntervalSince($0) < 600 } + [now]
         guard recentReconnects.count <= 3 else {
+            connecting?.cancel()
+            isWaitingForHelper = false
             Task { await helper.refresh() }
             return
         }
@@ -143,6 +159,7 @@ final class ControlModel {
         case .needsRepin: String(localized: "This build is new, so the helper refuses it until you update the helper.")
         case .notInstalledCopy: String(localized: "The helper trusts the copy in Applications, not this one. Open that copy, or update the helper from this one.")
         case .outdated: String(localized: "The helper is from an earlier version. Update it to use control.")
+        case .notResponding where isWaitingForHelper: String(localized: "The helper is starting. On a busy Mac this can take a minute.")
         case .notResponding: String(localized: "The helper is not responding. Installing it again usually fixes this.")
         case .running: nil
         }
@@ -175,6 +192,7 @@ final class ControlModel {
         Task {
             guard await installer.run(.uninstall) else { return }
             connecting?.cancel()
+            isWaitingForHelper = false
             settings.stored.fan.preset = .system
             settings.stored.fan.perFan = [:]
             settings.stored.charge = .off
@@ -189,6 +207,31 @@ final class ControlModel {
 
     /// For a deliberate on-device test on a Mac and macOS version that is not on the verified list.
     var testInstallCommand: String { installCommand + " --allow-unverified-control" }
+
+    /// Installing now would help. Not while the helper may only be slow.
+    var needsHelperInstall: Bool {
+        switch helper.state {
+        case .running, .checking: false
+        case .notResponding: !isWaitingForHelper
+        case .notInstalled, .needsRepin, .notInstalledCopy, .outdated: true
+        }
+    }
+
+    /// A test install is in place, and the next install keeps it.
+    var keepsTestInstall: Bool {
+        UnverifiedFlag.allows(
+            contents: FileManager.default.contents(atPath: HelperPaths.unverifiedFlagFile),
+            model: Self.hardwareModel, osMajor: ProcessInfo.processInfo.operatingSystemVersion.majorVersion
+        )
+    }
+
+    private static let hardwareModel: String = {
+        var size = 0
+        sysctlbyname("hw.model", nil, &size, nil, 0)
+        var buffer = [UInt8](repeating: 0, count: size)
+        guard size > 0, sysctlbyname("hw.model", &buffer, &size, nil, 0) == 0 else { return "" }
+        return String(decoding: buffer.prefix { $0 != 0 }, as: UTF8.self)
+    }()
 
     var isUnverifiedOnly: Bool {
         if case let .unavailable(reason) = helper.status?.fanCapability { return reason.contains("not been verified") }
@@ -285,9 +328,12 @@ final class ControlModel {
         watchFanStart()
     }
 
+    /// The curve is at its bottom, so macOS has the fans up to this temperature.
+    var fansAutoUntil: Double? { helper.state == .running ? helper.status?.autoUntil : nil }
+
     /// True in the seconds between asking for manual control and the hardware accepting it.
     var isStartingFans: Bool {
-        guard helper.state == .running, let status = helper.status, status.lastError == nil,
+        guard helper.state == .running, let status = helper.status, status.lastError == nil, status.autoUntil == nil,
               let request = status.fanRequest else { return false }
         return request.policies.values.contains { $0 != .system } && status.fansUnderControl.isEmpty
     }
@@ -463,6 +509,8 @@ final class ControlModel {
         let fan = settings.stored.fan
         if helper.state == .running, helper.status?.fansUnderControl.isEmpty == false {
             parts.append(fan.linked ? String(localized: "Fans on \(fan.preset.title)") : String(localized: "Fans set per fan"))
+        } else if let limit = fansAutoUntil {
+            parts.append(String(localized: "Fans on Auto up to \(Format.temperature(limit, unit: settings.stored.temperatureUnit))"))
         }
         if let pause = chargePause {
             parts.append(String(localized: "Charging paused \(Self.describe(pause))"))

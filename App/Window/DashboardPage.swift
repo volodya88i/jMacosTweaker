@@ -34,7 +34,9 @@ struct DashboardPage: View {
                 Card {
                     CardHeader(symbol: "fan.fill", title: String(localized: "Fans"), tint: Module.fans.tint) {
                         Text(context.control.helper.status?.fansUnderControl.isEmpty == false
-                             ? context.settings.stored.fan.preset.title : String(localized: "Auto"))
+                             ? context.settings.stored.fan.preset.title
+                             : context.control.fansAutoUntil.map { String(localized: "Auto up to \(Format.temperature($0, unit: context.unit))") }
+                                ?? String(localized: "Auto"))
                     }
                     FansGrid(context: context)
                 }

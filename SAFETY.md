@@ -168,6 +168,14 @@ downloaded or installed. The helper makes no network requests.
 | --- | --- | --- |
 | `Ftst` could stay at 1 after control ended: a late read-back was recorded as its original value, or an unlock still on its way arrived after the release | Fans at minimum speed for good, louder but never too slow for safety | Always released to 0, written until a pending unlock is over, and checked at helper start. `UnlockLeftOpenTests` |
 
+## Review of 2026-12-23
+
+| Finding | Risk | Change |
+| --- | --- | --- |
+| The helper ran at background priority | Late control ticks and missed heartbeats while the Mac is hot | `ProcessType` is `Interactive` |
+| The helper's own hold-up counted as the app going away | Control lost under load | One 10 s grace after a gap of more than 4 s between ticks, cleared by the next heartbeat. A hung app still loses control after 20 s, or at most 10 s after a hold-up. `BusyMacTests` |
+| The test-install flag counted for every macOS version | Unverified writes after a major update | The flag names its model and macOS major version. Empty flags from 0.3.1 and earlier still count until the next install stamps them |
+
 ## Known weaknesses
 
 - **Client verification is weaker without a Developer ID.** Ad-hoc signing has no team identity. The helper relies

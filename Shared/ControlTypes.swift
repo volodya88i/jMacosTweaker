@@ -177,11 +177,16 @@ public struct HelperStatus: Codable, Hashable, Sendable {
     public var targets: [Int: Double]
     public var supervisorReason: String?
     public var lastError: String?
+    /// The fans went back to macOS only because the app was not heard from. The app may then ask again by itself. After any
+    /// other hand-back, such as heat or another tool, it must not. Optional, so an older helper's answer still decodes.
+    public var appWentSilent: Bool?
+    /// Set while a curve is at its bottom and macOS has the fans: the temperature above which the curve takes over.
+    public var autoUntil: Double?
 
     public init(
         protocolVersion: Int, fanCapability: Capability, chargeCapability: Capability, fanRequest: FanRequest?,
         chargeRequest: ChargeRequest, chargeAction: ChargeAction, fansUnderControl: [Int], targets: [Int: Double],
-        supervisorReason: String?, lastError: String?
+        supervisorReason: String?, lastError: String?, appWentSilent: Bool? = nil, autoUntil: Double? = nil
     ) {
         self.protocolVersion = protocolVersion
         self.fanCapability = fanCapability
@@ -193,6 +198,8 @@ public struct HelperStatus: Codable, Hashable, Sendable {
         self.targets = targets
         self.supervisorReason = supervisorReason
         self.lastError = lastError
+        self.appWentSilent = appWentSilent
+        self.autoUntil = autoUntil
     }
 }
 
@@ -227,6 +234,17 @@ public enum HelperPaths {
     public static let chargeFile = supportDirectory + "/charge-policy.json"
     public static let unverifiedFlagFile = supportDirectory + "/allow-unverified-control"
     public static let installedApp = "/Applications/jMacosTweaker.app"
+}
+
+/// The root-owned file that allows control on a Mac that is not on the verified list. It names the model and macOS major
+/// version it was given for, such as `Mac16,5 27`, so a new macOS version needs a new decision.
+public enum UnverifiedFlag {
+    public static func allows(contents: Data?, model: String, osMajor: Int) -> Bool {
+        guard let contents, let text = String(data: contents, encoding: .utf8) else { return false }
+        let given = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Up to version 0.3.1 the file was empty and counted for every version.
+        return given.isEmpty || given == "\(model) \(osMajor)"
+    }
 }
 
 public struct PinnedClient: Codable, Hashable, Sendable {

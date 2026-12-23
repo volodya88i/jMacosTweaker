@@ -27,7 +27,8 @@ final class HelperClient {
     @ObservationIgnored private var heartbeatTask: Task<Void, Never>?
     @ObservationIgnored private var activity: (any NSObjectProtocol)?
     @ObservationIgnored private var missedBeats = 0
-    /// The helper went away and came back, or its connection was dropped. It then holds no fan request.
+    /// The helper restarted, stopped answering, or handed the fans back because it had not heard from this app. It then
+    /// holds no fan request, and asking again is safe.
     @ObservationIgnored var onInterruption: () -> Void = {}
     private static let maxMissedBeats = 6
 
@@ -59,7 +60,10 @@ final class HelperClient {
 
     private func connectionLost() {
         connection = nil
-        if state == .running { state = .notResponding }
+        if state == .running {
+            state = .notResponding
+            onInterruption()
+        }
     }
 
     /// Works out the state without trusting anything the helper says about itself.
@@ -172,7 +176,9 @@ final class HelperClient {
         proxy(onError: { _ in })?.heartbeat()
         await send { proxy, reply in proxy.status(reply: reply) }
         missedBeats = state == .running ? 0 : missedBeats + 1
+        let gaveUp = missedBeats >= Self.maxMissedBeats
         updateHeartbeat()
+        if gaveUp || (heartbeatTask == nil && status?.appWentSilent == true) { onInterruption() }
     }
 
     private func stopHeartbeat() {

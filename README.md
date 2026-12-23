@@ -24,7 +24,7 @@ the machine, and designed to fail safe.
 - **Battery and power:** charge, health, cycles, and how power splits between adapter, system and battery, updated every
   second. Devices the Mac is powering, such as a charging phone, are listed with their draw.
 - **Fans (needs helper):** Auto, a fixed speed, your own curves, or Max. Curves follow a sensor you choose, skip short
-  temperature spikes (Response: 3, 10 or 30 s), never go below a macOS minimum, and can be saved, imported and exported.
+  temperature spikes (Response: 3, 10 or 30 s), never go below a macOS minimum, let macOS stop the fans where they lie at 0%, and can be saved, imported and exported.
   The menu bar popover switches modes and saved curves.
 - **Charge limit:** 80, 85, 90, 95 or 100%, using the macOS setting. Charging stops at the limit and the Mac runs from the
   adapter, without using the battery. Needs no helper. Lower limits are not possible. See
@@ -150,7 +150,8 @@ which sensors respond to CPU and GPU load, and the raw key stays visible in each
 ## Known limitations
 
 - Manual control takes about 5 seconds to start, because the hardware refuses it until the fans have spun up.
-- The lowest manual speed is the hardware minimum (2,317 rpm on the tested Mac). Only macOS can stop the fans, in Auto.
+- The lowest manual speed is the hardware minimum (2,317 rpm on the tested Mac). Only macOS can stop the fans: in Auto, or
+  where a custom curve lies at 0%, which hands them to macOS up to that temperature.
 - Sensors cannot be tied to individual CPU cores. A load test could not establish the mapping, so the app shows cluster
   averages and hottest values instead.
 - Charge limits below 80% are not possible on the tested Mac. macOS accepts only 80, 85, 90, 95 and 100%. The keys in

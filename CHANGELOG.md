@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.3.2 - 2026-12-23
+
+- **Fans can stop with a custom curve.** Where the curve lies at 0%, macOS has the fans, as in Auto, and turns them off when
+  it sees fit. Above that temperature your curve takes over. It gives the fans back after a minute at least 5 °C below, so
+  they do not start and stop all the time. Curves that begin at 0% now work this way too; for fans that always turn, raise
+  the first point to 1%.
+- **The helper keeps up on a busy Mac.** It ran as a background job, which gets the least processor time exactly when the
+  Mac is loaded and hot. Now it runs without that limit. With every core taken, a one-second timer ran 5 times in 20 seconds
+  before and 20 times after.
+- **The fan mode comes back after lost contact.** If the helper did not hear from the app for 20 seconds it handed the fans
+  to macOS, and the app went on showing the curve as selected. The app now asks again, at most 3 times in 10 minutes, and
+  never after a hand-back for heat or because of another tool. The helper also no longer takes its own hold-up for the app
+  going away.
+- **Updating keeps a test install.** Installing again used to turn fan control off on Macs that are not on the verified list.
+  The permission now stays for the same model and macOS version, and removing the helper takes it away.
+- A helper that is slow to answer shows as starting for about a minute before the app suggests installing it again.
+
 ## 0.3.1 - 2026-12-22
 
 - Fixed: fans could stay at about 2400 rpm on a cool Mac, in Auto and even with the app gone. The helper unlocks the fans to

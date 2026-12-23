@@ -17,6 +17,9 @@ struct FansPage: View {
             return String(localized: "Thermal protection active: \(reason)")
         }
         if control.isStartingFans { return String(localized: "Starting manual control…") }
+        if let limit = control.fansAutoUntil {
+            return String(localized: "macOS control up to \(Format.temperature(limit, unit: context.unit)), then your curve")
+        }
         return control.helper.status?.fansUnderControl.isEmpty == false
             ? String(localized: "Controlled by jMacosTweaker")
             : String(localized: "Controlled by macOS")
@@ -76,7 +79,7 @@ struct FansPage: View {
 
     /// The helper is missing or refuses this build, or it runs but this Mac is not verified, which a test install allows.
     private var needsInstall: Bool {
-        (control.helper.state != .running && control.helper.state != .checking) || control.isUnverifiedOnly
+        control.needsHelperInstall || control.isUnverifiedOnly
     }
 
     @ViewBuilder private var options: some View {
@@ -278,6 +281,10 @@ private struct CurveCard: View {
             Text(String(localized: "Drag points to edit. Double-click empty space to add a point, or a point to remove it."))
                 .font(.caption)
                 .foregroundStyle(.secondary)
+            Text(String(localized: "At 0% macOS controls the fans, so they can stop. For fans that always turn, raise the first point to 1% or more."))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             Divider()
             ResponseRow(control: control, response: fanSettings.response)
             Divider()

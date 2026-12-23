@@ -157,7 +157,8 @@ final class FailSafeTests: XCTestCase {
         let port = MockPort()
         let core = controlled(port: port)
         core.heartbeat(now: 5)
-        core.tick(now: 24)
+        // Every second, as the helper really runs. A jump would be the helper's own hold-up; see BusyMacTests.
+        for second in 6...24 { core.tick(now: TimeInterval(second)) }
         XCTAssertEqual(port.value(FanKeys.mode(0)), 1)
         core.tick(now: 25)
         assertSystemControl(port)
@@ -1377,5 +1378,166 @@ final class UnlockLeftOpenTests: XCTestCase {
         unverified.externallySet(KeyWhitelist.unlock, 1)
         makeCore(port: unverified, fanCapability: .unavailable("no")).start()
         XCTAssertTrue(unverified.writes.isEmpty)
+    }
+}
+
+/// User report, 2026-12-23: on a busy Mac the helper was starved, took the app for gone, and the curve never came back.
+final class BusyMacTests: XCTestCase {
+    private func running(_ port: MockPort) -> ControlCore {
+        let core = makeCore(port: port)
+        core.clientConnected(now: 0)
+        _ = core.applyFans(allFans(.maximum), now: 0)
+        for second in 1...5 { core.heartbeat(now: TimeInterval(second)); core.tick(now: TimeInterval(second)) }
+        XCTAssertFalse(core.status(protocolVersion: 1).fansUnderControl.isEmpty)
+        return core
+    }
+
+    func testTheHelpersOwnHoldUpIsNotTheAppGoingAway() {
+        let core = running(MockPort())
+        core.tick(now: 60)
+        XCTAssertFalse(core.status(protocolVersion: 1).fansUnderControl.isEmpty, "the heartbeats are still queued")
+        core.heartbeat(now: 60.1)
+        for second in 61...75 { core.tick(now: TimeInterval(second)) }
+        XCTAssertFalse(core.status(protocolVersion: 1).fansUnderControl.isEmpty)
+    }
+
+    func testAHoldUpDelaysTheHandBackOnlyOnce() {
+        let core = running(MockPort())
+        for time in stride(from: 60.0, through: 70.0, by: 5.0) { core.tick(now: time) }
+        let status = core.status(protocolVersion: 1)
+        XCTAssertTrue(status.fansUnderControl.isEmpty)
+        XCTAssertEqual(status.appWentSilent, true)
+    }
+
+    func testSilenceIsReportedUntilTheAppAsksAgain() {
+        let core = running(MockPort())
+        for second in 6...26 { core.tick(now: TimeInterval(second)) }
+        XCTAssertTrue(core.status(protocolVersion: 1).fansUnderControl.isEmpty)
+        XCTAssertEqual(core.status(protocolVersion: 1).appWentSilent, true)
+        _ = core.applyFans(allFans(.maximum), now: 27)
+        XCTAssertEqual(core.status(protocolVersion: 1).appWentSilent, false)
+        XCTAssertFalse(core.status(protocolVersion: 1).fansUnderControl.isEmpty)
+    }
+
+    func testAnotherToolTakingTheFansIsNotSilence() {
+        let port = MockPort()
+        let core = running(port)
+        for second in 6...16 {
+            port.externallySet(FanKeys.mode(0), 0)
+            core.heartbeat(now: TimeInterval(second))
+            core.tick(now: TimeInterval(second))
+        }
+        XCTAssertTrue(core.status(protocolVersion: 1).fansUnderControl.isEmpty)
+        XCTAssertEqual(core.status(protocolVersion: 1).appWentSilent, false)
+    }
+
+    func testTheTestFlagCountsForOneMacAndVersion() {
+        XCTAssertFalse(UnverifiedFlag.allows(contents: nil, model: "Mac16,5", osMajor: 27))
+        XCTAssertTrue(UnverifiedFlag.allows(contents: Data(), model: "Mac16,5", osMajor: 27))
+        XCTAssertTrue(UnverifiedFlag.allows(contents: Data("Mac16,5 27\n".utf8), model: "Mac16,5", osMajor: 27))
+        XCTAssertFalse(UnverifiedFlag.allows(contents: Data("Mac16,5 27\n".utf8), model: "Mac16,5", osMajor: 28))
+        XCTAssertFalse(UnverifiedFlag.allows(contents: Data("Mac16,5 27\n".utf8), model: "Mac16,8", osMajor: 27))
+    }
+}
+
+/// The owner's idea, 2026-12-23: the bottom of a curve is macOS control, where fans can stop.
+final class CurveBottomIsAutoTests: XCTestCase {
+    private let curve = FanCurve(points: [.init(temperature: 50, percent: 0), .init(temperature: 80, percent: 100)])
+
+    private func run(_ core: ControlCore, _ seconds: ClosedRange<Int>) {
+        for second in seconds { core.heartbeat(now: TimeInterval(second)); core.tick(now: TimeInterval(second)) }
+    }
+
+    private func start(_ request: FanRequest, cpu: Double, port: MockPort) -> (ControlCore, MockInputs) {
+        let inputs = MockInputs()
+        inputs.cpu = cpu
+        let core = makeCore(port: port, inputs: inputs)
+        core.clientConnected(now: 0)
+        _ = core.applyFans(request, now: 0)
+        return (core, inputs)
+    }
+
+    func testACoolMacIsLeftToMacOSWithoutAWrite() {
+        let port = MockPort()
+        let (core, _) = start(allFans(.curve(curve)), cpu: 45, port: port)
+        run(core, 1...30)
+        XCTAssertTrue(port.writes.isEmpty)
+        XCTAssertEqual(core.status(protocolVersion: 1).autoUntil, 50)
+        XCTAssertNil(core.lastError)
+        XCTAssertTrue(core.needsTimer, "still watching the temperature")
+    }
+
+    func testTheCurveTakesOverAboveItsStartAndNotForASpike() {
+        let port = MockPort()
+        let (core, inputs) = start(allFans(.curve(curve)), cpu: 45, port: port)
+        run(core, 1...20)
+        inputs.cpu = 70
+        run(core, 21...24)
+        inputs.cpu = 45
+        run(core, 25...40)
+        XCTAssertTrue(port.writes.isEmpty, "a 4 s spike")
+        inputs.cpu = 70
+        run(core, 41...70)
+        XCTAssertEqual(core.status(protocolVersion: 1).fansUnderControl, [0, 1])
+        XCTAssertNil(core.status(protocolVersion: 1).autoUntil)
+        XCTAssertGreaterThan(port.value(FanKeys.target(0)) ?? 0, 4000)
+    }
+
+    func testFansGoBackOnlyAfterAMinuteWellBelowTheStart() {
+        let port = MockPort()
+        let (core, inputs) = start(allFans(.curve(curve)), cpu: 70, port: port)
+        run(core, 1...20)
+        inputs.cpu = 47
+        run(core, 21...200)
+        XCTAssertEqual(core.status(protocolVersion: 1).fansUnderControl, [0, 1], "only 3 degrees below")
+        inputs.cpu = 44
+        run(core, 201...260)
+        XCTAssertEqual(core.status(protocolVersion: 1).fansUnderControl, [0, 1], "not a minute yet")
+        run(core, 261...265)
+        XCTAssertTrue(core.status(protocolVersion: 1).fansUnderControl.isEmpty)
+        XCTAssertEqual(port.value(KeyWhitelist.unlock), 0)
+        XCTAssertEqual(port.value(FanKeys.mode(0)), 3, "firmware is in charge, and may stop the fans")
+        inputs.cpu = 70
+        run(core, 266...290)
+        XCTAssertEqual(core.status(protocolVersion: 1).fansUnderControl, [0, 1], "and back again")
+        XCTAssertNil(core.lastError)
+    }
+
+    func testAFanThatMustTurnKeepsControlOfBoth() {
+        let port = MockPort()
+        let mixed = FanRequest(policies: [0: .curve(curve), 1: .constant(percent: 30)], sensor: .cpuHottest)
+        let (core, _) = start(mixed, cpu: 40, port: port)
+        run(core, 1...100)
+        XCTAssertEqual(core.status(protocolVersion: 1).fansUnderControl, [0, 1])
+    }
+
+    func testACurveThatStartsAboveZeroNeverLetsGo() {
+        let port = MockPort()
+        let raised = FanCurve(points: [.init(temperature: 50, percent: 1), .init(temperature: 80, percent: 100)])
+        let (core, _) = start(allFans(.curve(raised)), cpu: 35, port: port)
+        run(core, 1...100)
+        XCTAssertEqual(core.status(protocolVersion: 1).fansUnderControl, [0, 1])
+        XCTAssertNil(CurveMath.autoLimit(raised))
+    }
+
+    func testChoosingTheCurveOnACoolMacLetsGoAtOnce() {
+        let port = MockPort()
+        let (core, _) = start(allFans(.constant(percent: 50)), cpu: 40, port: port)
+        run(core, 1...5)
+        _ = core.applyFans(allFans(.curve(curve)), now: 6)
+        run(core, 7...8)
+        XCTAssertEqual(port.value(KeyWhitelist.unlock), 0)
+        XCTAssertEqual(port.value(FanKeys.mode(1)), 3)
+    }
+
+    func testQuittingWhileMacOSHasTheFansEndsQuietly() {
+        let port = MockPort()
+        let (core, inputs) = start(allFans(.curve(curve)), cpu: 40, port: port)
+        core.clientDisconnected(now: 10)
+        inputs.cpu = 90
+        for second in 11...40 { core.tick(now: TimeInterval(second)) }
+        XCTAssertFalse(core.needsTimer)
+        XCTAssertNil(core.status(protocolVersion: 1).autoUntil)
+        XCTAssertNotEqual(port.value(FanKeys.mode(0)), 1)
     }
 }

@@ -33,7 +33,10 @@ let inputs = RealInputs(smc: port.smc)
 let model = hardwareModel()
 let osMajor = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
 // Only the root-owned install script can create this file, and only when explicitly asked to, for a deliberate test.
-let allowUnverified = FileManager.default.fileExists(atPath: HelperPaths.unverifiedFlagFile)
+// It counts only for the Mac model and macOS version it was given for.
+let allowUnverified = UnverifiedFlag.allows(
+    contents: FileManager.default.contents(atPath: HelperPaths.unverifiedFlagFile), model: model, osMajor: osMajor
+)
 
 port.logsWrites = allowUnverified
 
