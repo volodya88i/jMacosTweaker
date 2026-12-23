@@ -68,27 +68,17 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     /// item it belonged to the page and moved along with it.
     private func addSidebarButton(to window: NSWindow) {
         let title = String(localized: "Show or Hide Sidebar")
-        // The color is part of the image: a bordered button in the title bar ignores its tint and uses the accent color.
-        let look = NSImage.SymbolConfiguration(pointSize: 14, weight: .medium).applying(.init(paletteColors: [.secondaryLabelColor]))
-        let image = NSImage(systemSymbolName: "sidebar.left", accessibilityDescription: title)?.withSymbolConfiguration(look) ?? NSImage()
-        let button = NSButton(image: image, target: self, action: #selector(sidebarButtonPressed))
-        button.bezelStyle = .toolbar
-        button.toolTip = title
-        button.translatesAutoresizingMaskIntoConstraints = false
-        let holder = NSView(frame: NSRect(x: 0, y: 0, width: 44, height: 28))
-        holder.addSubview(button)
-        NSLayoutConstraint.activate([
-            button.centerXAnchor.constraint(equalTo: holder.centerXAnchor),
-            button.centerYAnchor.constraint(equalTo: holder.centerYAnchor)
-        ])
+        let button = Button { [weak self] in self?.toggleSidebar() } label: { Label(title, systemImage: "sidebar.left") }
+            .buttonStyle(TitleBarButtonStyle())
+            .help(title)
+        let holder = NSHostingView(rootView: button.frame(maxWidth: .infinity, maxHeight: .infinity))
+        holder.sizingOptions = []
+        holder.safeAreaRegions = []
+        holder.frame = NSRect(x: 0, y: 0, width: 52, height: Tokens.Size.toolbarButton)
         let accessory = NSTitlebarAccessoryViewController()
         accessory.view = holder
         accessory.layoutAttribute = .leading
         window.addTitlebarAccessoryViewController(accessory)
-    }
-
-    @objc private func sidebarButtonPressed() {
-        toggleSidebar()
     }
 
     private func toggleSidebar() {

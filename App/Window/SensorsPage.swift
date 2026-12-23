@@ -3,7 +3,7 @@ import SwiftUI
 
 struct SensorsPage: View {
     let context: AppContext
-    @State private var search = ""
+    @State private var search = Self.startingSearch
     @State private var showAll = Self.startsWithAll
 
     /// Debug builds take `--all-sensors`, to look at and measure the long list.
@@ -13,6 +13,15 @@ struct SensorsPage: View {
         #else
         false
         #endif
+    }
+
+    /// Debug builds take `--search <text>`, to look at the results without typing.
+    private static var startingSearch: String {
+        #if DEBUG
+        let arguments = CommandLine.arguments
+        if let flag = arguments.firstIndex(of: "--search"), arguments.indices.contains(flag + 1) { return arguments[flag + 1] }
+        #endif
+        return ""
     }
 
     private var model: SensorsModel { context.store.sensors }
@@ -35,6 +44,8 @@ struct SensorsPage: View {
     private var curatedRows: [SensorDescriptor] {
         model.curated.map { SensorDescriptor(id: $0.id, name: $0.name, group: $0.section, kind: .temperature) }.filter(matches)
     }
+
+    private var isListEmpty: Bool { showAll ? rawGroups.isEmpty : curatedRows.isEmpty }
 
     private var subtitle: String {
         showAll
@@ -87,9 +98,11 @@ struct SensorsPage: View {
                     if !curatedRows.isEmpty { sensorSection(String(localized: "Temperature"), curatedRows) }
                     if !context.store.fans.current.isEmpty, query.isEmpty { fanSection }
                 }
-                Text(subtitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                if !isListEmpty {
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
             .padding(.horizontal, Tokens.Size.pagePadding)
             .padding(.bottom, Tokens.Size.pagePadding)
@@ -97,7 +110,7 @@ struct SensorsPage: View {
         .overlay {
             if model.descriptors.isEmpty {
                 ContentUnavailableView(String(localized: "Reading sensors…"), systemImage: "thermometer.medium")
-            } else if showAll ? rawGroups.isEmpty : curatedRows.isEmpty {
+            } else if isListEmpty {
                 ContentUnavailableView.search(text: query)
             }
         }

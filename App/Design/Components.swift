@@ -512,3 +512,34 @@ extension View {
         modifier(SamplingModifier(engine: engine, sources: sources, interval: interval))
     }
 }
+
+/// The two round buttons in the title bar. The system's glass circle is a solid gray on dark pages and drew more attention
+/// than the page, so this one is only a hint of a circle until the pointer is over it.
+struct TitleBarButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        TitleBarButtonBody(configuration: configuration)
+    }
+
+    private struct TitleBarButtonBody: View {
+        let configuration: Configuration
+        @Environment(\.isEnabled) private var isEnabled
+        @State private var isHovered = false
+
+        private var fill: Double {
+            guard isEnabled else { return 0.03 }
+            return configuration.isPressed ? 0.14 : isHovered ? 0.09 : 0.03
+        }
+
+        var body: some View {
+            configuration.label
+                .labelStyle(.iconOnly)
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(isEnabled ? .secondary : .tertiary)
+                .frame(width: Tokens.Size.toolbarButton, height: Tokens.Size.toolbarButton)
+                .background(.primary.opacity(fill), in: .circle)
+                .contentShape(.circle)
+                .onHover { isHovered = $0 }
+                .animation(.easeOut(duration: 0.15), value: isHovered)
+        }
+    }
+}

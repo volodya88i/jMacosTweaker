@@ -27,6 +27,8 @@ enum Tokens {
         static let cardPadding: CGFloat = 14
         static let pagePadding: CGFloat = 20
         static let panelWidth: CGFloat = 368
+        /// Diameter of the round title bar buttons, the size macOS 26 gives its own.
+        static let toolbarButton: CGFloat = 36
         static let sidebarMaximum: CGFloat = 240
         /// The narrowest a page may get. Every page has to fit into it.
         static let pageMinimum: CGFloat = 520

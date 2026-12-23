@@ -302,6 +302,16 @@ enum DebugSnapshots {
         context.openWindow(pages[0])
         guard let window = NSApp.windows.first(where: { $0.title == context.section.title }) else { return }
         try? await Task.sleep(for: .seconds(5))
+        // The button in the title bar, pressed the way a mouse does it.
+        let before = context.sidebar.isVisible
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let point = NSPoint(x: 110, y: window.frame.height - 25)
+            if let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) {
+                NSApp.postEvent(event, atStart: false)
+            }
+        }
+        try? await Task.sleep(for: .seconds(1))
+        print("click on the sidebar button: \(context.sidebar.isVisible != before ? "works" : "does nothing")")
         let meter = FrameMeter()
         for page in pages {
             context.section = page

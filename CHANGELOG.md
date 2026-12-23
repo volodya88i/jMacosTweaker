@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.4 - 2026-12-23
+
+- **Quieter title bar buttons.** The sidebar button is round and as large as the one for restoring defaults; it was small and
+  nearly square. Both have an almost clear background that shows only under the pointer.
+- A search on Sensors that finds nothing no longer leaves the note about sensor groups at the top.
+
 ## 0.3.3 - 2026-12-23
 
 - **Scenarios**, a new page. While something is true, such as an app being open or in front, the Mac running from its

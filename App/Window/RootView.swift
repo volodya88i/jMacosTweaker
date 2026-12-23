@@ -23,7 +23,12 @@ struct RootView: View {
         // One toolbar for the whole window, attached outside the page switch and never changed by a page. Rebuilding it
         // on every switch was slow, and a page without it made the title bar shorter, so the window buttons jumped.
         .toolbar {
-            ToolbarItem(placement: .primaryAction) { RestoreButton(control: context.control) }
+            if #available(macOS 26, *) {
+                ToolbarItem(placement: .primaryAction) { RestoreButton(control: context.control).buttonStyle(TitleBarButtonStyle()).padding(.trailing, 4) }
+                    .sharedBackgroundVisibility(.hidden)
+            } else {
+                ToolbarItem(placement: .primaryAction) { RestoreButton(control: context.control).buttonStyle(TitleBarButtonStyle()).padding(.trailing, 4) }
+            }
         }
         .environment(\.dataTint, context.dataTint)
         .environment(\.surfaces, context.surfaces)

@@ -11,7 +11,7 @@ struct RestoreButton: View {
         Button {
             control.restoreDefaults()
         } label: {
-            Label(String(localized: "Restore System Defaults"), systemImage: "arrow.uturn.backward.circle")
+            Label(String(localized: "Restore System Defaults"), systemImage: "arrow.uturn.backward")
         }
         .disabled(control.helper.state != .running)
         .help(String(localized: "Returns fans and charging to system control"))
