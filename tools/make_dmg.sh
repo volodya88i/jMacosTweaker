@@ -101,7 +101,7 @@ Gliese is not notarized, so macOS cannot tell you who made this image. Check it 
 
 Compare the result with the SHA-256 on the release page, all of it:
 
-   https://github.com/volodya88i/jMacosTweaker/releases/tag/vVERSION
+   https://github.com/volodya88i/Gliese/releases/tag/vVERSION
 
 If they differ, do not open anything. Move the image to the Trash and download it again.
 This shows that you have the file from that page. It does not show who put it there.

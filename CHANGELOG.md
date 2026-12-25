@@ -3,8 +3,8 @@
 ## 0.4.0 - 2026-12-25
 
 **jMacosTweaker is now called Gliese.** It is the same app. The installer replaces the old copy in Applications, and settings,
-history, curves and scenarios stay. Turn "Open at login" on again if Gliese does not open by itself after a restart. The page
-on GitHub and the folders the app uses keep the old name.
+history, curves and scenarios stay. Turn "Open at login" on again if Gliese does not open by itself after a restart. The
+folders the app uses keep the old name. The page on GitHub has moved too, and old links lead to the new one.
 
 New
 - **Why is my Mac hot?** Overview and every menu bar popover now begin with an answer in plain words, such as "Warm because of

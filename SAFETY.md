@@ -197,7 +197,7 @@ settings of its choice, so every limit that matters for safety is in the helper.
 ## Network
 
 The app makes one kind of network request, and only with Settings > Updates on (off by default): a GET of
-`https://api.github.com/repos/volodya88i/jMacosTweaker/releases/latest` once a day (a failed check again after an hour), from an ephemeral
+`https://api.github.com/repos/volodya88i/Gliese/releases/latest` once a day (a failed check again after an hour), from an ephemeral
 session with no cookies, cache or credentials. The only header beyond the defaults is `User-Agent: Gliese`. Only
 `tag_name`, `draft` and `prerelease` are read; reading stops at 512 KB, and a tag must be one to three plain
 numbers (`ReleaseCheckTests`). The release link is built from that number, never taken from the reply. Nothing is

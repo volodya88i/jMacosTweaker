@@ -2,7 +2,7 @@ import AppKit
 
 /// Where the project lives. Opened only when someone clicks a link or a menu item.
 enum ProjectLinks {
-    static let source = URL(string: "https://github.com/volodya88i/jMacosTweaker")!
+    static let source = URL(string: "https://github.com/volodya88i/Gliese")!
     static let help = source.appending(path: "blob/main/README.md")
     static let issues = source.appending(path: "issues")
 }

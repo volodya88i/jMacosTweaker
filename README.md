@@ -58,7 +58,7 @@ never downloads or installs anything.
 
 ## Download
 
-Download the `.dmg` from the [Releases](https://github.com/volodya88i/jMacosTweaker/releases) page. Before you open it, check
+Download the `.dmg` from the [Releases](https://github.com/volodya88i/Gliese/releases) page. Before you open it, check
 that it is the file from that page. This must print the SHA-256 shown there:
 
 ```bash
@@ -184,7 +184,7 @@ raw key stays visible in each name.
   battery would drain rather than hold. Heat protection and top up are not offered for that reason. That draining is what
   Pause Charging uses on purpose.
 - On a macOS version without a built-in charge limit, no limit is offered. Keys for older Macs have not been tested, so
-  they are not used. [Reports](https://github.com/volodya88i/jMacosTweaker/issues) from owners of those Macs are welcome.
+  they are not used. [Reports](https://github.com/volodya88i/Gliese/issues) from owners of those Macs are welcome.
 - The charge limit uses a private macOS interface, which an update could change. The control then disappears, and the
   setting in System Settings keeps working.
 - Discharge to limit on adapter is not offered, because no key for it has been verified.

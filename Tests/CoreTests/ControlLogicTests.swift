@@ -441,7 +441,7 @@ final class ReleaseCheckTests: XCTestCase {
         let json = #"{"tag_name":"v0.3.0","draft":false,"prerelease":false,"html_url":"https://evil.example/x"}"#
         let release = try XCTUnwrap(ReleaseCheck.parse(Data(json.utf8)))
         XCTAssertEqual(release.version, ReleaseVersion("0.3.0"))
-        XCTAssertEqual(release.pageURL.absoluteString, "https://github.com/volodya88i/jMacosTweaker/releases/tag/v0.3.0")
+        XCTAssertEqual(release.pageURL.absoluteString, "https://github.com/volodya88i/Gliese/releases/tag/v0.3.0")
     }
 
     func testDraftsPrereleasesAndJunkAreIgnored() {

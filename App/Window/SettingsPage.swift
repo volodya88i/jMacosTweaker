@@ -87,7 +87,7 @@ struct SettingsPage: View {
             Section(String(localized: "About")) {
                 LabeledContent(String(localized: "Version"), value: Self.version)
                 LabeledContent(String(localized: "Source")) {
-                    Link("github.com/volodya88i/jMacosTweaker", destination: ProjectLinks.source)
+                    Link("github.com/volodya88i/Gliese", destination: ProjectLinks.source)
                 }
                 LabeledContent(String(localized: "Quit")) {
                     Button(String(localized: "Quit Gliese")) { NSApp.terminate(nil) }

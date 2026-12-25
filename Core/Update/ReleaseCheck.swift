@@ -40,7 +40,7 @@ public struct LatestRelease: Hashable, Sendable {
 
 /// Reads GitHub's latest release for the public repository. Only the version is used; nothing about this Mac is sent.
 public enum ReleaseCheck {
-    public static let repository = "volodya88i/jMacosTweaker"
+    public static let repository = "volodya88i/Gliese"
     public static let apiURL = URL(string: "https://api.github.com/repos/\(repository)/releases/latest")!
     public static let releasesPage = URL(string: "https://github.com/\(repository)/releases")!
     /// A real reply is a few kilobytes.
