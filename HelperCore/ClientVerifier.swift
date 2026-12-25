@@ -19,6 +19,23 @@ public struct ClientIdentity: Equatable, Sendable {
     }
 }
 
+/// One running copy of the app. All its connections share this, so it stays the same when the app reconnects, and it is
+/// different for every other process, also one that gets the same process ID later.
+public struct ClientID: Hashable, Sendable {
+    /// The audit token as the system passed it on.
+    public let process: Data
+    public let user: UInt32
+
+    public init(process: Data, user: UInt32) {
+        self.process = process
+        self.user = user
+    }
+
+    /// Only the person in front of the Mac may change something. With fast user switching, the app of another user can still
+    /// be running in the background. `consoleUser` is nil while nobody is logged in there.
+    public func mayWrite(consoleUser: UInt32?) -> Bool { user == consoleUser }
+}
+
 public enum ClientRejection: Equatable, Sendable {
     case noPin, malformedPin, unreadableIdentity, hashMismatch, pathMismatch, pathNotRootOwned, pathWritable, noHardenedRuntime, debuggable
 }

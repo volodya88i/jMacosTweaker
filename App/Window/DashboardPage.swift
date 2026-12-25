@@ -1,8 +1,8 @@
 import Core
 import SwiftUI
 
-/// Overview: one status line that answers "is everything OK?", the four load figures, then temperatures, fans and
-/// battery.
+/// Overview: one sentence that says how the Mac is and why, then the fans, the four load figures, temperatures and battery.
+/// What happened before comes last, with who used the most energy.
 struct DashboardPage: View {
     let context: AppContext
 
@@ -12,63 +12,76 @@ struct DashboardPage: View {
         var result: Set<SampleSource> = [.cpu, .memory, .temperatureSummary]
         if store.availability.hasGPU { result.insert(.gpu) }
         if store.availability.hasFans { result.insert(.fans) }
-        if store.availability.hasBattery { result.formUnion([.battery, .power]) }
+        if store.availability.hasBattery { result.insert(.battery) }
+        if store.availability.hasPower { result.insert(.power) }
         return result
     }
 
     var body: some View {
         PageScroll {
-            StatusCard(context: context)
+            AnswerCard(context: context)
+            if store.availability.hasFans {
+                PageLink(context: context, to: .fans) {
+                    Card {
+                        CardHeader(symbol: "fan.fill", title: String(localized: "Fans"), tint: Module.fans.tint) {
+                            Text(context.control.helper.status?.fansUnderControl.isEmpty == false
+                                 ? context.control.sharedFanTitle ?? String(localized: "Set per fan")
+                                 : context.control.fansAutoUntil.map { String(localized: "Auto up to \(Format.temperature($0, unit: context.unit))") }
+                                    ?? String(localized: "Auto"))
+                        }
+                        FansGrid(context: context)
+                    }
+                }
+            }
             EvenGrid(minimum: 170) {
-                CPUTile(model: store.cpu)
-                if store.availability.hasGPU { GPUTile(model: store.gpu) }
-                MemoryTile(model: store.memory)
-                if store.availability.hasBattery { PowerTile(model: store.battery) }
+                PageLink(context: context, to: .performance) { CPUTile(model: store.cpu) }
+                if store.availability.hasGPU {
+                    PageLink(context: context, to: .performance) { GPUTile(model: store.gpu, celsius: store.sensors.summary?.gpu, unit: context.unit) }
+                }
+                PageLink(context: context, to: .performance) { MemoryTile(model: store.memory) }
+                if store.availability.hasBattery {
+                    PageLink(context: context, to: .battery) { PowerTile(model: store.battery) }
+                } else if store.availability.hasPower {
+                    PowerTile(model: store.battery)
+                }
             }
             EvenGrid(minimum: 220) {
                 TemperatureCard(context: context)
-                if store.availability.hasBattery { BatteryCard(context: context) }
+                if store.availability.hasBattery { PageLink(context: context, to: .battery) { BatteryCard(context: context) } }
             }
-            if store.availability.hasFans {
-                Card {
-                    CardHeader(symbol: "fan.fill", title: String(localized: "Fans"), tint: Module.fans.tint) {
-                        Text(context.control.helper.status?.fansUnderControl.isEmpty == false
-                             ? context.settings.stored.fan.preset.title
-                             : context.control.fansAutoUntil.map { String(localized: "Auto up to \(Format.temperature($0, unit: context.unit))") }
-                                ?? String(localized: "Auto"))
-                    }
-                    FansGrid(context: context)
-                }
-            }
+            HistorySection(context: context)
         }
         .sampling(sources, every: 2, engine: store.engine)
+        .sampling([.apps], every: 4, engine: store.engine)
     }
 }
 
-/// The answer to "is everything OK?", with what the app is doing right now.
-struct StatusCard: View {
+/// A card that opens its page. A soft edge under the pointer says so.
+private struct PageLink<Content: View>: View {
     let context: AppContext
+    let page: WindowSection
+    let content: Content
+    @State private var isHovered = false
+
+    init(context: AppContext, to page: WindowSection, @ViewBuilder content: () -> Content) {
+        self.context = context
+        self.page = page
+        self.content = content()
+    }
 
     var body: some View {
-        let status = SystemStatus.line(store: context.store, unit: context.unit)
-        let details = context.statusDetails()
-        Card {
-            HStack(spacing: 12) {
-                Image(systemName: status.level == .normal ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                    .font(.system(size: 26))
-                    .foregroundStyle(status.level == .normal ? .green : LevelColor.color(status.level, fallback: .green))
-                    .symbolRenderingMode(.hierarchical)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(status.text).font(.title3.weight(.semibold))
-                    Text(details.isEmpty ? String(localized: "Fans and charging are under system control.") : details.joined(separator: " · "))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
+        Button { context.section = page } label: {
+            content
+                .overlay {
+                    RoundedRectangle(cornerRadius: Tokens.Size.cardRadius, style: .continuous)
+                        .strokeBorder(.primary.opacity(isHovered ? 0.16 : 0))
+                        .motion(Motion.touch, value: isHovered)
                 }
-                Spacer(minLength: 0)
-            }
+                .contentShape(.rect(cornerRadius: Tokens.Size.cardRadius))
         }
-        .accessibilityElement(children: .combine)
+        .buttonStyle(CardButtonStyle())
+        .onHover { isHovered = $0 }
+        .help(String(localized: "Open \(page.title)"))
     }
 }
 
@@ -89,13 +102,16 @@ private struct CPUTile: View {
 
 private struct GPUTile: View {
     let model: GPUModel
+    let celsius: Double?
+    let unit: TemperatureUnit
 
     var body: some View {
         let current = model.current
         MetricTile(
             module: .gpu,
             value: wholePercent(current?.device),
-            detail: current?.renderer.map { String(localized: "Renderer \(Int(($0 * 100).rounded()))%") } ?? " ",
+            // A GPU without work is switched off, and its sensors with it.
+            detail: celsius.map { Format.temperature($0, unit: unit) } ?? (current.map { $0.device < 0.02 } == true ? String(localized: "Resting") : " "),
             history: model.history,
             accessibility: String(localized: "GPU load \(wholePercent(current?.device)) percent")
         )
@@ -118,12 +134,12 @@ private struct MemoryTile: View {
             detail: current.map { String(localized: "\(Format.gigabytes($0.used)) of \(Format.gigabytes($0.total)) GB · \($0.pressure.title)") } ?? " ",
             history: model.history,
             level: level,
-            accessibility: String(localized: "Memory use \(wholePercent(current?.usage)) percent")
+            accessibility: String(localized: "Memory use \(wholePercent(current?.usage)) percent, pressure \(current?.pressure.title ?? "")")
         )
     }
 }
 
-private struct PowerTile: View {
+struct PowerTile: View {
     let model: BatteryModel
 
     var body: some View {
@@ -132,7 +148,7 @@ private struct PowerTile: View {
             module: .power,
             value: watts.map { Format.decimal("%.1f", $0) } ?? "–",
             unit: "W",
-            detail: String(localized: "System load"),
+            detail: model.flow == .notPublished ? String(localized: "This Mac does not report it.") : String(localized: "Whole Mac"),
             history: model.powerHistory,
             maximum: nil,
             accessibility: String(localized: "System power \(Format.watts(watts))")

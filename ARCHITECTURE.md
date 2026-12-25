@@ -38,7 +38,8 @@ what rate. No demand means no polling.
 | --- | --- |
 | Popover and window closed, widgets only | Slow, per-widget interval, default 5 s |
 | Detail view visible | 1 s |
-| Display or system asleep | Paused |
+| System asleep | Paused |
+| Display asleep, app awake | Only alerts, once a minute; a power source change is read once |
 | Low Power Mode or thermal pressure | Rates reduced |
 
 Power-source changes and sleep/wake arrive through OS notifications rather than polling. History uses fixed-size

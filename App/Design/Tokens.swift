@@ -49,6 +49,12 @@ extension NSColor {
         )
     }
 
+    /// The color of the appearance in force, with this share of its own opacity.
+    func faded(_ share: CGFloat) -> NSColor {
+        let color = usingColorSpace(.sRGB) ?? self
+        return color.withAlphaComponent(color.alphaComponent * share)
+    }
+
     /// The color as 0xRRGGBB, for storing a custom accent.
     var hexValue: UInt32 {
         let color = usingColorSpace(.sRGB) ?? self
@@ -57,8 +63,8 @@ extension NSColor {
     }
 }
 
-/// Solid colors for the appearances macOS does not have. Both sit on the system's dark appearance, so text, controls and
-/// state colors stay the system's own. Only the fills change.
+/// Solid colors for Darker, an appearance macOS does not have. They sit on the system's dark appearance, so text, controls
+/// and state colors stay the system's own. Only the fills change.
 struct Surfaces: Equatable {
     let page: Color
     let card: Color
@@ -66,25 +72,12 @@ struct Surfaces: Equatable {
     let edge: Color
 
     static let darker = Surfaces(page: gray(0.063), card: gray(0.098), edge: .white.opacity(0.04))
-    /// Page and sidebar pixels are off on an OLED screen.
-    static let oled = Surfaces(page: gray(0), card: gray(0.055), edge: .white.opacity(0.09))
 
     private static func gray(_ value: Double) -> Color { Color(.sRGB, white: value) }
 }
 
-extension AppearanceChoice {
-    /// Nil for the system appearances, which use system colors and materials.
-    var surfaces: Surfaces? {
-        switch self {
-        case .system, .light, .dark: nil
-        case .darker: .darker
-        case .oled: .oled
-        }
-    }
-}
-
 extension EnvironmentValues {
-    /// Set at the root of each window or panel. Nil means system colors.
+    /// Set at the root of each window or panel. Nil means system colors and materials.
     @Entry var surfaces: Surfaces?
     /// The data tint, resolved once at the root of each window or panel.
     @Entry var dataTint: Color = .accentColor
@@ -94,9 +87,21 @@ enum LevelColor {
     static func color(_ level: ValueLevel, fallback: Color) -> Color {
         switch level {
         case .normal: fallback
-        case .warning: .orange
-        case .critical: .red
+        case .warning: warning
+        case .critical: critical
         }
+    }
+
+    // Used for text as well as bars. On light cards the system's orange reaches a contrast of 2.2 and its red 3.6, on
+    // dark ones the red 3.4. These reach 4.5 on all of them.
+    private static let warning = adaptive(light: (0.70, 0.31, 0), dark: (1, 0.62, 0.04))
+    private static let critical = adaptive(light: (0.78, 0.12, 0.12), dark: (1, 0.42, 0.38))
+
+    private static func adaptive(light: (Double, Double, Double), dark: (Double, Double, Double)) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            let (red, green, blue) = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
+            return NSColor(srgbRed: red, green: green, blue: blue, alpha: 1)
+        })
     }
 
     /// Temperature to level, using the same limits as the status line.

@@ -27,8 +27,8 @@ struct PanelRoot: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             PanelHeader(context: context, module: module, section: section)
-            content
-            PanelFooter(context: context)
+            Cascade(distance: 8) { content }
+            PanelFooter(context: context, controlsHardware: module == nil || [.fans, .battery, .power].contains(module))
         }
         .padding(14)
         .frame(width: Tokens.Size.panelWidth)
@@ -37,8 +37,9 @@ struct PanelRoot: View {
         .pageSurface()
         .environment(\.dataTint, context.dataTint)
         .environment(\.surfaces, context.surfaces)
+        .stillText()
         .sampling(sources, engine: store.engine)
-        .sampling(module == .cpu || module == .memory ? [.processes] : [], every: 3, engine: store.engine)
+        .sampling([.apps], every: 3, engine: store.engine)
         .task { await context.control.refresh() }
     }
 
@@ -47,7 +48,8 @@ struct PanelRoot: View {
         case .cpu, .memory, .gpu, .network, .disk: .performance
         case .temperature: .sensors
         case .fans: .fans
-        case .battery, .power: .battery
+        // A desktop Mac has a power figure, but no page about its battery.
+        case .battery, .power: store.availability.hasBattery ? .battery : .dashboard
         case nil: .dashboard
         }
     }
@@ -56,16 +58,17 @@ struct PanelRoot: View {
         switch module {
         case .cpu:
             Card { CPUDetail(model: store.cpu, frequency: store.frequency, compact: true) }
-            Card { ProcessList(model: store.processes, metric: .cpu, compact: true) }
+            AppRanking(context: context, column: .cpu)
         case .memory:
             Card { MemoryDetail(model: store.memory, compact: true) }
-            Card { ProcessList(model: store.processes, metric: .memory, compact: true) }
+            AppRanking(context: context, column: .memory)
         case .network:
             Card { ThroughputDetail(kind: .network, model: store.network, compact: true) }
         case .disk:
             Card { ThroughputDetail(kind: .disk, model: store.disk, compact: true) }
         case .gpu:
             Card { GPUDetail(model: store.gpu, frequency: store.frequency, compact: true) }
+            AppRanking(context: context, column: .gpu)
         case .temperature:
             Card {
                 TemperatureChart(context: context)
@@ -74,9 +77,12 @@ struct PanelRoot: View {
             }
         case .fans:
             FansCard(context: context)
-        case .battery, .power:
+        case .battery:
             PanelBatteryCard(context: context)
             ChargePauseCard(context: context, compact: true)
+        case .power:
+            PanelPowerCard(context: context)
+            PowerRanking(context: context, count: 6)
         case nil:
             if store.availability.hasFans { FansCard(context: context) }
             if store.availability.hasBattery { ChargePauseCard(context: context, compact: true) }
@@ -85,37 +91,28 @@ struct PanelRoot: View {
                 CardHeader(symbol: "thermometer.medium", title: String(localized: "Temperature"), tint: Module.temperature.tint)
                 TemperatureChart(context: context, height: 56)
             }
+            PowerRanking(context: context)
         }
     }
 }
 
-/// App icon, what this popover shows, and one line of status. The buttons open the window.
+/// How the Mac is and why, the same sentence as in the window. The buttons open the window.
 private struct PanelHeader: View {
     let context: AppContext
     let module: Module?
     let section: WindowSection
 
     var body: some View {
-        let status = SystemStatus.line(store: context.store, unit: context.unit)
-        let details = context.statusDetails()
+        let answer = context.insight.answer
+        let text = AnswerText(context: context)
         HStack(spacing: 10) {
-            Image(nsImage: NSApp.applicationIconImage)
-                .resizable()
-                .frame(width: 30, height: 30)
-                .accessibilityHidden(true)
+            HeatArc(celsius: answer.hottest, level: answer.level, size: 30)
             VStack(alignment: .leading, spacing: 1) {
-                Text(module?.title ?? "jMacosTweaker").font(.headline)
-                HStack(spacing: 5) {
-                    Circle()
-                        .fill(LevelColor.color(status.level, fallback: .green))
-                        .frame(width: 7, height: 7)
-                    Text(([status.text] + details).joined(separator: " · "))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                Text(text.title).font(.headline).lineLimit(2)
+                Text(text.reason).font(.caption).foregroundStyle(.secondary).lineLimit(2)
             }
+            .fixedSize(horizontal: false, vertical: true)
+            .motion(Motion.layout, value: text.title)
             .accessibilityElement(children: .combine)
             Spacer(minLength: 4)
             Button {
@@ -123,8 +120,8 @@ private struct PanelHeader: View {
             } label: {
                 Image(systemName: "macwindow")
             }
-            .help(String(localized: "Open jMacosTweaker"))
-            .accessibilityLabel(String(localized: "Open jMacosTweaker"))
+            .help(String(localized: "Open Gliese"))
+            .accessibilityLabel(String(localized: "Open Gliese"))
             .glassIconButton()
             Button {
                 context.openWindow(.settings)
@@ -140,16 +137,19 @@ private struct PanelHeader: View {
 
 private struct PanelFooter: View {
     let context: AppContext
+    /// Only where something on show can be handed back.
+    let controlsHardware: Bool
 
     var body: some View {
         HStack {
-            Button {
-                context.control.restoreDefaults()
-            } label: {
-                Label(String(localized: "Restore Defaults"), systemImage: "arrow.uturn.backward")
+            if controlsHardware, context.control.helper.state == .running {
+                Button {
+                    context.control.restoreDefaults()
+                } label: {
+                    Label(String(localized: "Restore Defaults"), systemImage: "arrow.uturn.backward")
+                }
+                .help(String(localized: "Returns fans and charging to system control"))
             }
-            .disabled(context.control.helper.state != .running)
-            .help(String(localized: "Returns fans and charging to system control"))
             Spacer()
             let keepAwake = context.tweaks.keepAwake
             if keepAwake.session == nil, let scenario = context.scenarios.name(for: .awake) {
@@ -167,6 +167,9 @@ private struct PanelFooter: View {
                 }
                 .help(keepAwake.status + " " + String(localized: "Click to let the Mac sleep."))
             } else {
+                if let error = keepAwake.error {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).help(error).accessibilityLabel(error)
+                }
                 KeepAwakeMenu(keepAwake: keepAwake)
             }
             Button {
@@ -174,7 +177,7 @@ private struct PanelFooter: View {
             } label: {
                 Label(String(localized: "Quit"), systemImage: "power")
             }
-            .help(String(localized: "Quit jMacosTweaker"))
+            .help(String(localized: "Quit Gliese"))
         }
         .controlSize(.small)
         .glassButton()
@@ -193,13 +196,18 @@ private struct FansCard: View {
                 ScenarioNote(model: context.scenarios, setting: .fans)
                 FanPresetPicker(control: control, presets: [.system, .constant, .custom])
                     .frame(maxWidth: .infinity)
-                let fan = context.settings.stored.fan
-                if fan.linked, fan.preset == .constant {
+                switch control.mode(of: nil) {
+                case .constant:
                     FixedSpeedRow(context: context)
-                } else if fan.linked, fan.preset == .custom {
+                case .custom:
                     CustomCurveRow(context: context, followLine: followLine)
-                } else if let line = followLine {
-                    Text(line).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                case nil:
+                    Text([String(localized: "Fans are set separately"), followLine].compactMap { $0 }.joined(separator: " · "))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                default:
+                    EmptyView()
                 }
             } else {
                 Text(control.helper.state == .running
@@ -212,8 +220,8 @@ private struct FansCard: View {
     }
 
     private var followLine: String? {
-        let fan = context.settings.stored.fan
-        guard fan.preset == .custom, let value = context.store.sensors.summary?.value(for: fan.sensor) else { return nil }
+        guard context.control.uses(.custom),
+              let value = context.store.sensors.summary?.value(for: context.settings.stored.fan.sensor) else { return nil }
         return String(localized: "Following \(Format.temperature(value, unit: context.unit))")
     }
 }
@@ -334,6 +342,31 @@ private struct MiniTile: View {
     }
 }
 
+/// What the whole Mac uses and where it comes from. Which apps use it stands below.
+private struct PanelPowerCard: View {
+    let context: AppContext
+
+    var body: some View {
+        let model = context.store.battery
+        Card(padding: 12) {
+            HStack(alignment: .firstTextBaseline) {
+                BigValue(value: model.flow?.systemWatts.map { Format.decimal("%.1f", $0) } ?? "–", unit: "W", size: 26)
+                Spacer()
+                Text("Whole Mac").font(.callout).foregroundStyle(.secondary)
+            }
+            .accessibilityElement(children: .combine)
+            Sparkline(history: model.powerHistory, maximum: nil, height: 44)
+            if let battery = model.current {
+                Divider()
+                PowerFlowView(flow: model.flow ?? battery.flow, percent: battery.percent)
+                AccessoryRows(model: model)
+            } else if model.flow == .notPublished {
+                InlineNotice(text: String(localized: "This Mac does not report its power use."))
+            }
+        }
+    }
+}
+
 private struct PanelBatteryCard: View {
     let context: AppContext
 
@@ -343,15 +376,16 @@ private struct PanelBatteryCard: View {
             Card(padding: 12) {
                 BatteryHero(model: model, battery: battery, limit: context.control.nativeChargeLimit, compact: true)
                 if !context.control.nativeChargeOptions.isEmpty {
-                    // Label above the picker: side by side, the five segments left the label a few points and it
-                    // wrapped one letter per line.
+                    // Label above the control: side by side, it had a few points left and wrapped one letter per line.
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Charge limit").font(.caption).foregroundStyle(.secondary)
-                        NativeChargeLimitPicker(control: context.control)
+                        NativeChargeLimitPicker(control: context.control).frame(maxWidth: .infinity)
+                        ChargeLimitStatus(control: context.control)
+                        if let error = context.control.nativeChargeError { InlineNotice(text: error, level: .warning) }
                     }
                 }
                 Divider()
-                PowerFlowView(flow: model.flow ?? battery.flow)
+                PowerFlowView(flow: model.flow ?? battery.flow, percent: battery.percent)
                 AccessoryRows(model: model)
             }
         }

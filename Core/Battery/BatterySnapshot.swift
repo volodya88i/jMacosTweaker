@@ -77,11 +77,11 @@ public extension PowerFlow {
     /// System load in watts when it can be stated consistently.
     var systemWatts: Double? {
         switch self {
-        case let .onBattery(system), let .adapterOnly(_, system):
+        case let .onBattery(system), let .adapterOnly(_, system), let .desktop(system):
             system
         case let .adapterCharging(_, system, _), let .batteryAssist(_, system, _):
             system
-        case .inconsistent:
+        case .inconsistent, .notPublished:
             nil
         }
     }

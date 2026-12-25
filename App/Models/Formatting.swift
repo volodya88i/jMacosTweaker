@@ -17,6 +17,11 @@ enum Format {
         return "\(Int(value.rounded()))°" + (withUnit && unit == .fahrenheit ? "F" : "")
     }
 
+    /// A step between two temperatures, such as 8 °C or 14 °F.
+    static func temperatureDifference(_ celsius: Double, unit: TemperatureUnit) -> String {
+        unit == .celsius ? "\(Int(celsius.rounded()))°" : "\(Int((celsius * 9 / 5).rounded()))°F"
+    }
+
     /// No thousands separator: in regions that write it as a dot, "2.317 rpm" and "2.040 MHz" read as decimals.
     static func rpm(_ value: Double) -> String {
         "\(Int(value.rounded()))"
@@ -61,6 +66,18 @@ enum Format {
 
     static func gigabytes(_ bytes: UInt64) -> String {
         Format.decimal("%.1f", Double(bytes) / 1_073_741_824)
+    }
+
+    static func memory(_ bytes: UInt64) -> String {
+        let megabytes = Double(bytes) / 1_048_576
+        return megabytes < 1000 ? "\(Int(megabytes.rounded())) MB" : "\(gigabytes(bytes)) GB"
+    }
+
+    /// Disk sizes in powers of ten, like the Finder.
+    static func storage(_ bytes: Int64) -> String {
+        let gigabytes = Double(bytes) / 1e9
+        if gigabytes >= 1000 { return Format.decimal("%.1f TB", gigabytes / 1000) }
+        return Format.decimal(gigabytes < 10 ? "%.1f GB" : "%.0f GB", gigabytes)
     }
 
     static func megahertz(_ value: Double?) -> String {
@@ -120,9 +137,23 @@ extension MemoryPressure {
     }
 }
 
+extension CPUCoreKind {
+    /// Nil where macOS does not tell the cores apart.
+    var title: String? {
+        switch self {
+        case .superCore: String(localized: "Super cores")
+        case .performance: String(localized: "Performance cores")
+        case .efficiency: String(localized: "Efficiency cores")
+        case .unknown: nil
+        }
+    }
+}
+
 extension SensorGroup {
     var title: String {
         switch self {
+        case .cpu: String(localized: "CPU")
+        case .cpuSuper: String(localized: "S-cores (super)")
         case .cpuPerformance: String(localized: "P-cores (performance)")
         case .cpuEfficiency: String(localized: "E-cores (efficiency)")
         case .gpu: String(localized: "GPU")

@@ -58,6 +58,16 @@ public enum ReleaseCheck {
         return LatestRelease(version: version)
     }
 
+    /// Reads a reply and stops at the size limit, so an endless one costs neither memory nor time. Nil if it is longer.
+    public static func collect<Bytes: AsyncSequence>(_ bytes: Bytes) async throws -> Data? where Bytes.Element == UInt8 {
+        var data = Data()
+        for try await byte in bytes {
+            guard data.count < maximumResponseSize else { return nil }
+            data.append(byte)
+        }
+        return data
+    }
+
     public static func pageURL(for version: ReleaseVersion) -> URL {
         releasesPage.appendingPathComponent("tag").appendingPathComponent("v\(version)")
     }

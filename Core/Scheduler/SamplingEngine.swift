@@ -17,7 +17,7 @@ public struct SampleBatch: Sendable {
     public var livePower: LivePowerSnapshot?
     public var network: ThroughputSnapshot?
     public var disk: ThroughputSnapshot?
-    public var processes: ProcessSnapshot?
+    public var usage: AppUsageSnapshot?
 
     public init() {}
 }
@@ -34,7 +34,7 @@ public struct HardwareReaders: Sendable {
     public var power: (any LivePowerReading)?
     public var network: (any ThroughputReading)?
     public var disk: (any ThroughputReading)?
-    public var processes: (any ProcessReading)?
+    public var apps: (any AppUsageReading)?
 
     public init(
         cpu: (any CPUReading)? = nil, memory: (any MemoryReading)? = nil, gpu: (any GPUReading)? = nil,
@@ -56,7 +56,7 @@ public struct DemandToken: Hashable, Sendable {
 }
 
 /// The one sampling loop. Owns a single one-shot timer that exists only while something is demanded and the system is
-/// awake. All reads happen here, serially, off the main thread.
+/// awake. While only the displays sleep, what must go on is read once a minute. All reads happen here, serially, off the main thread.
 public actor SamplingEngine {
     private let readers: HardwareReaders
     private let deliver: @Sendable (SampleBatch) -> Void
@@ -66,6 +66,9 @@ public actor SamplingEngine {
     private var nextID: UInt64 = 0
     private var multiplier = 1.0
     private var paused = false
+    private var displaysAsleep = false
+    private var keptOwners: Set<String> = []
+    private static let displaySleepInterval: TimeInterval = 60
     private var timer: (any DispatchSourceTimer)?
     private var sensorGroups: [SensorID: SensorGroup]?
     private var deliveredRevision = 0
@@ -92,18 +95,28 @@ public actor SamplingEngine {
         replan()
     }
 
-    /// Replaces everything one owner wants, for owners that recompute their whole demand at once.
-    public func setDemands(owner: String, _ wanted: [SampleDemand]) {
+    /// Replaces everything one owner wants, for owners that recompute their whole demand at once. `whileDisplaysSleep`
+    /// is for what matters with nobody looking, such as alerts.
+    public func setDemands(owner: String, _ wanted: [SampleDemand], whileDisplaysSleep: Bool = false) {
+        if whileDisplaysSleep { keptOwners.insert(owner) }
         ownedDemands[owner] = wanted.isEmpty ? nil : wanted
         replan()
     }
 
-    /// Stops all polling while the display or system sleeps.
+    /// Stops all polling while the system sleeps.
     public func setPaused(_ value: Bool) {
         guard paused != value else { return }
         paused = value
         replan()
     }
+
+    public func setDisplaysAsleep(_ value: Bool) {
+        guard displaysAsleep != value else { return }
+        displaysAsleep = value
+        replan()
+    }
+
+    var plannedIntervals: [SampleSource: TimeInterval] { plan.intervals }
 
     /// Slows every rate in Low Power Mode or under thermal pressure.
     public func setRateMultiplier(_ value: Double) {
@@ -112,15 +125,30 @@ public actor SamplingEngine {
         replan()
     }
 
-    /// Reads a source right away, for example after a power source notification.
+    /// Reads a source right away, for example after a power source notification. One that nothing asks for is read
+    /// this once.
     public func expedite(_ source: SampleSource) {
+        guard !paused else { return }
+        guard plan.intervals[source] != nil else {
+            deliver(read([source]))
+            return
+        }
         plan.expedite(source, now: now)
         rearm()
     }
 
     private func replan() {
-        let live = paused ? [] : Array(demands.values) + ownedDemands.values.flatMap { $0 }
-        plan.update(demands: live, multiplier: multiplier, now: now)
+        var live: [SampleDemand] = []
+        if paused {
+            // Nothing runs.
+        } else if displaysAsleep {
+            live = ownedDemands.filter { keptOwners.contains($0.key) }.values.flatMap { $0 }
+                .map { SampleDemand(sources: $0.sources, interval: max($0.interval, Self.displaySleepInterval)) }
+        } else {
+            live = Array(demands.values) + ownedDemands.values.flatMap { $0 }
+        }
+        // Once a minute is slow enough. The history would lose every other minute if Low Power Mode doubled it.
+        plan.update(demands: live, multiplier: displaysAsleep ? 1 : multiplier, now: now)
         rearm()
     }
 
@@ -147,11 +175,15 @@ public actor SamplingEngine {
     }
 
     private func tick() {
-        let due = plan.takeDue(now: now)
+        let now = now
+        var due = plan.takeDue(now: now)
+        let restarting = plan.restart(due, now: now)
         rearm()
+        // Their first figure would be an average since the last read, however long ago that was.
+        _ = read(restarting)
+        due.subtract(restarting)
         guard !due.isEmpty else { return }
-        let batch = read(due)
-        deliver(batch)
+        deliver(read(due))
     }
 
     private func read(_ due: Set<SampleSource>) -> SampleBatch {
@@ -165,7 +197,7 @@ public actor SamplingEngine {
         if due.contains(.power) { batch.livePower = readers.power?.sample() }
         if due.contains(.network) { batch.network = readers.network?.sample() }
         if due.contains(.disk) { batch.disk = readers.disk?.sample() }
-        if due.contains(.processes) { batch.processes = readers.processes?.sample() }
+        if due.contains(.apps) { batch.usage = readers.apps?.sample() }
         if due.contains(.temperatureFull) {
             batch.temperatures = readers.sensors?.sampleTemperatures(full: true)
             batch.temperaturesAreFull = true
@@ -181,6 +213,8 @@ public actor SamplingEngine {
             }
             let groups = sensorGroups ?? [:]
             batch.temperatureSummary = TemperatureSummary.make(readings: readings) { groups[$0] }
+            // "40 °C or cooler" is for the summary only. In a row or a statistic it would pass for a temperature.
+            batch.temperatures = readings.filter { $0.id != .cpuHottest || $0.value != SensorPlausibility.diePlaceholder }
         }
         if due.contains(.electrical) { batch.electrical = readers.sensors?.sampleElectrical() }
         return batch

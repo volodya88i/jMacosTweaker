@@ -12,15 +12,18 @@ private func failure(_ result: Result<Void, ControlCore.RequestError>) -> Contro
 final class WhitelistTests: XCTestCase {
     // Invariant 1 and 9.
     func testWhitelistAcceptsOnlyControlKeys() {
-        for key: SMCKey in ["F0Md", "F1Tg", "F9Md", "Ftst", "CHIE"] { XCTAssertTrue(KeyWhitelist.contains(key), "\(key)") }
-        for key: SMCKey in ["ACLC", "MBSE", "MBSW", "F0Mn", "F0Mx", "F0Ac", "TB0T", "#KEY", "FNum", "BCLM", "CH0B", "FaMd"] {
-            XCTAssertFalse(KeyWhitelist.contains(key), "\(key)")
+        let keys = KeyWhitelist(port: MockPort(), fans: [0, 1])
+        for key: SMCKey in ["F0Md", "F1Md", "F1Tg", "Ftst", "CHIE"] { XCTAssertTrue(keys.contains(key), "\(key)") }
+        for key: SMCKey in ["F0md", "F2Md", "F9Tg", "ACLC", "MBSE", "MBSW", "F0Mn", "F0Mx", "F0Ac", "TB0T", "#KEY", "FNum", "BCLM", "CH0B", "FaMd"] {
+            XCTAssertFalse(keys.contains(key), "\(key)")
         }
     }
 
     func testEveryOperationMapsToWhitelistedKey() {
-        let operations: [ControlWrite] = [.unlockFans(true), .fanMode(fan: 0, value: 1), .fanTarget(fan: 9, rpm: 1), .chargeInhibit(value: 1)]
-        for operation in operations { XCTAssertTrue(KeyWhitelist.contains(operation.key)) }
+        let keys = KeyWhitelist(port: MockPort(), fans: [0, 1])
+        let operations: [ControlWrite] = [.unlockFans(true), .fanMode(fan: 0, value: 1), .fanTarget(fan: 1, rpm: 1), .chargeInhibit(value: 1)]
+        for operation in operations { XCTAssertTrue(operation.key(in: keys).map(keys.contains) ?? false) }
+        XCTAssertNil(ControlWrite.fanMode(fan: 9, value: 1).key(in: keys), "a fan this Mac does not have")
     }
 
     func testFullScenarioTouchesOnlyWhitelistedKeys() {
@@ -36,7 +39,8 @@ final class WhitelistTests: XCTestCase {
         }
         core.restoreDefaults()
         XCTAssertFalse(port.writes.isEmpty)
-        for write in port.writes { XCTAssertTrue(KeyWhitelist.contains(write.key), "\(write.key)") }
+        let keys = KeyWhitelist(port: port, fans: [0, 1])
+        for write in port.writes { XCTAssertTrue(keys.contains(write.key), "\(write.key)") }
     }
 }
 
@@ -68,7 +72,7 @@ final class ValidationTests: XCTestCase {
 }
 
 final class ClientVerifierTests: XCTestCase {
-    private let pin = PinnedClient(cdhash: "419f9496a28fc8dba4e02737fea7926e22cdbf4d", path: "/Applications/jMacosTweaker.app/Contents/MacOS/jMacosTweaker")
+    private let pin = PinnedClient(cdhash: "419f9496a28fc8dba4e02737fea7926e22cdbf4d", path: "/Applications/Gliese.app/Contents/MacOS/Gliese")
 
     private func identity() -> ClientIdentity {
         ClientIdentity(cdhash: "419F9496A28FC8DBA4E02737FEA7926E22CDBF4D", path: pin.path, pathOwnedByRoot: true, pathWritableByOthers: false, hasHardenedRuntime: true, allowsDebugging: false)
@@ -203,19 +207,20 @@ final class FailSafeTests: XCTestCase {
         XCTAssertNotNil(core.lastError)
     }
 
-    func testOriginalModeIsRestoredWhereThereIsNoUnlockKey() {
-        let port = MockPort(mode: 2, withUnlock: false)
+    /// It used to be the mode from before. Mode 3 is refused as a command, and any other value was no decision about now.
+    func testFansGoBackToModeZeroWhereThereIsNoUnlockKey() {
+        let port = MockPort(mode: 3, withUnlock: false)
         let core = makeCore(port: port)
         _ = core.applyFans(allFans(.maximum), now: 0)
         core.restoreDefaults()
-        XCTAssertEqual(port.value(FanKeys.mode(0)), 2)
-        XCTAssertEqual(port.value(FanKeys.mode(1)), 2)
+        XCTAssertEqual(port.value(FanKeys.mode(0)), 0)
+        XCTAssertEqual(port.value(FanKeys.mode(1)), 0)
     }
 
     func testSleepReleasesFansAndWakeReevaluates() {
         let port = MockPort()
         let core = controlled(port: port)
-        core.willSleep()
+        core.willSleep(now: 1)
         assertSystemControl(port)
         XCTAssertFalse(core.needsTimer)
         core.tick(now: 100)
@@ -233,7 +238,7 @@ final class FailSafeTests: XCTestCase {
         inputs.cpu = 75
         core.heartbeat(now: 1)
         core.tick(now: 1)
-        core.willSleep()
+        core.willSleep(now: 2)
         assertSystemControl(port)
         XCTAssertEqual(core.status(protocolVersion: 1).fansUnderControl, [])
     }
@@ -441,8 +446,10 @@ final class FailSafeTests: XCTestCase {
         core.clientConnected(now: 0)
         _ = core.applyFans(allFans(.curve(balancedCurve)), now: 0)
         port.firmwareTick()
-        core.willSleep()
+        core.willSleep(now: 1)
         XCTAssertTrue(core.status(protocolVersion: 1).fansUnderControl.isEmpty)
+        for _ in 0..<10 { port.firmwareTick() }
+        XCTAssertEqual(port.value(KeyWhitelist.unlock), 0, "the unlock must not arrive once the Mac is asleep")
     }
 
     // Found on real hardware: moving the slider sent fans to maximum, because each change counted as a failed hand-back.
@@ -501,9 +508,13 @@ final class FailSafeTests: XCTestCase {
         left.originalFanModes = [0: 3, 1: 3]
         left.originalUnlock = 0
         _ = journal.save(left)
-        makeCore(port: port, journal: journal).start()
+        let core = makeCore(port: port, journal: journal)
+        core.start()
+        XCTAssertTrue(core.needsTimer, "the run before may have unlocked the fans just before it ended, and that shows seconds later")
+        for second in 1...15 { core.tick(now: TimeInterval(second)) }
         XCTAssertFalse(port.writes.contains { $0.key.description.hasSuffix("Md") }, "the hardware refuses these, so none are sent")
         XCTAssertNil(journal.data)
+        XCTAssertFalse(core.needsTimer)
     }
 
     func testLeftoversAreClearedEvenWhenControlIsNotAllowed() {
@@ -648,12 +659,14 @@ final class SupervisorTests: XCTestCase {
         XCTAssertEqual(supervisor.boosted(40), 40)
     }
 
-    func testCriticalSampleEngagesAtOnceAtFullSpeed() {
+    func testTwoCriticalSamplesEngageAtFullSpeed() {
         var supervisor = ThermalSupervisor()
-        XCTAssertTrue(supervisor.update(summary: summary(cpu: 108), now: 0))
+        XCTAssertFalse(supervisor.update(summary: summary(cpu: 108), now: 0), "one reading alone can be a stray one")
+        XCTAssertTrue(supervisor.update(summary: summary(cpu: 108), now: 1))
         XCTAssertEqual(supervisor.boostPercent, 100)
         supervisor = ThermalSupervisor()
-        XCTAssertTrue(supervisor.update(summary: summary(gpu: 109), now: 0))
+        supervisor.update(summary: summary(gpu: 109), now: 0)
+        XCTAssertTrue(supervisor.update(summary: summary(gpu: 109), now: 1))
         XCTAssertEqual(supervisor.boostPercent, 100)
     }
 
@@ -667,7 +680,7 @@ final class SupervisorTests: XCTestCase {
     }
 
     /// Owner's request, 2026-11-26: protection goes to the top of the curve, not to the fans' maximum.
-    func testCriticalReadingJumpsToTheCurveTop() {
+    func testTwoCriticalReadingsJumpToTheCurveTop() {
         let port = MockPort()
         let inputs = MockInputs()
         let core = makeCore(port: port, inputs: inputs)
@@ -675,12 +688,13 @@ final class SupervisorTests: XCTestCase {
         let quiet = FanCurve(points: [.init(temperature: 45, percent: 0), .init(temperature: 100, percent: 80)])
         _ = core.applyFans(FanRequest(policies: [0: .curve(quiet), 1: .curve(quiet)], sensor: .cpuHottest, response: .fast), now: 0)
         inputs.cpu = 109
-        core.heartbeat(now: 1)
         core.tick(now: 1)
+        core.heartbeat(now: 2)
+        core.tick(now: 2)
         XCTAssertEqual(port.value(FanKeys.target(0)) ?? 0, CurveMath.rpm(percent: 80, minimum: 2317, maximum: 7826), accuracy: 1)
         XCTAssertNotNil(core.status(protocolVersion: 1).supervisorReason)
         inputs.cpu = 50
-        for second in 2...60 {
+        for second in 3...60 {
             core.heartbeat(now: TimeInterval(second))
             core.tick(now: TimeInterval(second))
         }
@@ -871,19 +885,29 @@ final class LimitsAndReadbackTests: XCTestCase {
 }
 
 final class CapabilityTests: XCTestCase {
+    private func probe(
+        _ port: MockPort, reported: Int, model: String, osMajor: Int, allowUnverified: Bool, verified: CapabilityProbe.Verified = CapabilityProbe.verified
+    ) -> Capability {
+        let limits = Dictionary(uniqueKeysWithValues: (0..<reported).map { ($0, FanLimits(minimum: 2317, maximum: 7826)) })
+        return CapabilityProbe.fans(
+            port: port, keys: KeyWhitelist(port: port, fans: limits.keys), reported: reported, limits: limits, model: model, osMajor: osMajor,
+            allowUnverified: allowUnverified, verified: verified
+        )
+    }
+
     // Invariant 10.
     func testUnverifiedHardwareStaysReadOnly() {
         let port = MockPort()
-        XCTAssertFalse(CapabilityProbe.fans(port: port, fanCount: 2, model: "Mac99,1", osMajor: 27, allowUnverified: false).isAvailable)
-        XCTAssertTrue(CapabilityProbe.fans(port: port, fanCount: 2, model: "Mac99,1", osMajor: 27, allowUnverified: true).isAvailable)
+        XCTAssertFalse(probe(port, reported: 2, model: "Mac99,1", osMajor: 27, allowUnverified: false).isAvailable)
+        XCTAssertTrue(probe(port, reported: 2, model: "Mac99,1", osMajor: 27, allowUnverified: true).isAvailable)
         XCTAssertTrue(CapabilityProbe.charge(port: port, hasBattery: true, model: "Mac16,8", osMajor: 27, allowUnverified: false).isAvailable)
         XCTAssertFalse(CapabilityProbe.charge(port: port, hasBattery: true, model: "Mac99,1", osMajor: 27, allowUnverified: false).isAvailable)
     }
 
     func testOnlyWhatWasTestedIsOnTheVerifiedList() {
         let port = MockPort()
-        XCTAssertTrue(CapabilityProbe.fans(port: port, fanCount: 2, model: "Mac16,8", osMajor: 27, allowUnverified: false).isAvailable)
-        XCTAssertFalse(CapabilityProbe.fans(port: port, fanCount: 2, model: "Mac16,8", osMajor: 28, allowUnverified: false).isAvailable, "a new macOS needs testing")
+        XCTAssertTrue(probe(port, reported: 2, model: "Mac16,8", osMajor: 27, allowUnverified: false).isAvailable)
+        XCTAssertFalse(probe(port, reported: 2, model: "Mac16,8", osMajor: 28, allowUnverified: false).isAvailable, "a new macOS needs testing")
         XCTAssertEqual(CapabilityProbe.verified.chargeControl.map(\.model), ["Mac16,8"], "only the Mac where CHIE was tested")
         XCTAssertFalse(CapabilityProbe.charge(port: port, hasBattery: true, model: "Mac16,8", osMajor: 28, allowUnverified: false).isAvailable)
     }
@@ -892,13 +916,13 @@ final class CapabilityTests: XCTestCase {
         var verified = CapabilityProbe.Verified()
         verified.fanControl = [("Mac16,8", 27)]
         let port = MockPort()
-        XCTAssertTrue(CapabilityProbe.fans(port: port, fanCount: 2, model: "Mac16,8", osMajor: 27, allowUnverified: false, verified: verified).isAvailable)
-        XCTAssertFalse(CapabilityProbe.fans(port: port, fanCount: 2, model: "Mac16,8", osMajor: 28, allowUnverified: false, verified: verified).isAvailable, "a macOS update disables it")
+        XCTAssertTrue(probe(port, reported: 2, model: "Mac16,8", osMajor: 27, allowUnverified: false, verified: verified).isAvailable)
+        XCTAssertFalse(probe(port, reported: 2, model: "Mac16,8", osMajor: 28, allowUnverified: false, verified: verified).isAvailable, "a macOS update disables it")
     }
 
     func testProbeMismatchDisablesEvenWhenAllowed() {
-        XCTAssertFalse(CapabilityProbe.fans(port: MockPort(fans: 1), fanCount: 2, model: "x", osMajor: 27, allowUnverified: true).isAvailable, "missing keys")
-        XCTAssertFalse(CapabilityProbe.fans(port: MockPort(), fanCount: 0, model: "x", osMajor: 27, allowUnverified: true).isAvailable, "no fans")
+        XCTAssertFalse(probe(MockPort(fans: 1), reported: 2, model: "x", osMajor: 27, allowUnverified: true).isAvailable, "missing keys")
+        XCTAssertFalse(probe(MockPort(), reported: 0, model: "x", osMajor: 27, allowUnverified: true).isAvailable, "no fans")
         XCTAssertFalse(CapabilityProbe.charge(port: MockPort(withCharge: false), hasBattery: true, model: "x", osMajor: 27, allowUnverified: true).isAvailable)
         XCTAssertFalse(CapabilityProbe.charge(port: MockPort(), hasBattery: false, model: "x", osMajor: 27, allowUnverified: true).isAvailable)
     }
@@ -917,10 +941,7 @@ final class ChargePauseTests: XCTestCase {
     }
 
     private func makePausingCore(_ port: MockPort, _ inputs: MockInputs, _ clock: Clock, store: MemoryStore = MemoryStore()) -> ControlCore {
-        ControlCore(
-            inputs: inputs, port: port, journalStore: MemoryStore(), chargeStore: store,
-            fanCapability: .available, chargeCapability: .available, wallClock: { clock.now }
-        )
+        makeCore(port: port, inputs: inputs, charge: store, wallClock: { clock.now })
     }
 
     func testPauseEndsAtTheChosenLevel() {
@@ -985,7 +1006,7 @@ final class ChargePauseTests: XCTestCase {
         inputs.isCharging = false
         let core = makePausingCore(port, inputs, clock)
         _ = core.applyCharge(pause(hours: 2, untilPercent: nil, from: clock), now: 0)
-        core.willSleep()
+        core.willSleep(now: 1)
         XCTAssertEqual(port.value(KeyWhitelist.chargeInhibit), 0, "the battery must not drain unattended")
         clock.now += 600
         core.didWake(now: 600)
@@ -1452,7 +1473,7 @@ final class BusyMacTests: XCTestCase {
 
     func testTheTestFlagCountsForOneMacAndVersion() {
         XCTAssertFalse(UnverifiedFlag.allows(contents: nil, model: "Mac16,5", osMajor: 27))
-        XCTAssertTrue(UnverifiedFlag.allows(contents: Data(), model: "Mac16,5", osMajor: 27))
+        XCTAssertFalse(UnverifiedFlag.allows(contents: Data(), model: "Mac16,5", osMajor: 27), "names no Mac, so it allows none")
         XCTAssertTrue(UnverifiedFlag.allows(contents: Data("Mac16,5 27\n".utf8), model: "Mac16,5", osMajor: 27))
         XCTAssertFalse(UnverifiedFlag.allows(contents: Data("Mac16,5 27\n".utf8), model: "Mac16,5", osMajor: 28))
         XCTAssertFalse(UnverifiedFlag.allows(contents: Data("Mac16,5 27\n".utf8), model: "Mac16,8", osMajor: 27))

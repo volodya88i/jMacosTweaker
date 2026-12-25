@@ -21,13 +21,18 @@ struct FansPage: View {
             return String(localized: "macOS control up to \(Format.temperature(limit, unit: context.unit)), then your curve")
         }
         return control.helper.status?.fansUnderControl.isEmpty == false
-            ? String(localized: "Controlled by jMacosTweaker")
+            ? String(localized: "Controlled by Gliese")
             : String(localized: "Controlled by macOS")
     }
 
     /// The curve on show. Built-in curves are read-only, and editing one starts a Custom curve from it.
     private var shownCurve: FanCurve? {
-        fanSettings.preset == .custom ? fanSettings.customCurve : nil
+        control.uses(.custom) ? fanSettings.customCurve : nil
+    }
+
+    /// Which cards are on the page. They make room for each other when this changes.
+    private var shape: [Bool] {
+        [shownCurve != nil, control.uses(.constant), fanSettings.linked, fanSettings.switchByPowerSource, fanSettings.protection.enabled, blockReason != nil]
     }
 
     var body: some View {
@@ -50,6 +55,7 @@ struct FansPage: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+                if blockReason == nil { ForEach(control.notices(for: .fans), id: \.self) { InlineNotice(text: $0) } }
             }
             SectionTitle(String(localized: "Mode"))
             if context.scenarios.name(for: .fans) != nil { Card { ScenarioNote(model: context.scenarios, setting: .fans) } }
@@ -74,6 +80,7 @@ struct FansPage: View {
             }
             .disabled(blockReason != nil)
         }
+        .motion(Motion.layout, value: shape)
         .sampling([.fans, .temperatureSummary], every: 2, engine: store.engine)
         .task { await control.refresh() }
     }
@@ -84,8 +91,9 @@ struct FansPage: View {
     }
 
     @ViewBuilder private var options: some View {
-        let showsLink = store.availability.fanCount > 1
-        let showsConstant = fanSettings.linked && fanSettings.preset == .constant
+        // Settings from a Mac with two fans can say "separately" on a Mac with one, and need a way back.
+        let showsLink = store.availability.fanCount > 1 || !fanSettings.linked
+        let showsConstant = control.uses(.constant)
         if showsLink || showsConstant || store.availability.hasBattery {
             Card {
                 if showsConstant {
@@ -119,7 +127,7 @@ struct FansPage: View {
 
     /// The slider runs from the fan's hardware minimum to its maximum. Only macOS can stop a fan, in Auto.
     private var constantLabel: String {
-        guard let fan = store.fans.current.first else { return "\(Int(fanSettings.constantPercent))%" }
+        guard let fan = store.fans.current.first(where: { fanSettings.mode(of: $0.index) == .constant }) else { return "\(Int(fanSettings.constantPercent))%" }
         let rpm = CurveMath.rpm(percent: fanSettings.constantPercent, minimum: fan.minimumRPM, maximum: fan.maximumRPM)
         let text = "\(Format.rpm(rpm)) rpm"
         return fanSettings.constantPercent == 0 ? String(localized: "\(text) (minimum)") : text
@@ -131,21 +139,25 @@ struct FansPage: View {
 /// Every mode as a card with a picture of what it does. The selected one carries the accent outline.
 private struct PresetGrid: View {
     let context: AppContext
+    @Namespace private var outline
 
     var body: some View {
-        let selected = context.settings.stored.fan.preset
+        let selected = context.control.mode(of: nil)
         EvenGrid(minimum: 130, spacing: 12) {
             ForEach(FanPreset.offered, id: \.self) { preset in
                 PresetCard(
                     preset: preset,
                     curve: preset == .custom ? context.settings.stored.fan.customCurve : nil,
                     constant: context.settings.stored.fan.constantPercent,
-                    isSelected: preset == selected
+                    isSelected: preset == selected,
+                    outline: outline
                 ) {
                     context.control.select(preset: preset)
                 }
             }
         }
+        // The outline slides from the old choice to the new one.
+        .motion(.snappy(duration: 0.28), value: selected)
     }
 }
 
@@ -154,6 +166,7 @@ private struct PresetCard: View {
     let curve: FanCurve?
     let constant: Double
     let isSelected: Bool
+    let outline: Namespace.ID
     let action: () -> Void
 
     @Environment(\.dataTint) private var tint
@@ -166,6 +179,8 @@ private struct PresetCard: View {
                     .font(.headline)
                     .foregroundStyle(isSelected ? tint : .primary)
                     .lineLimit(1)
+                    // Symbols differ in height, and the pictures below should line up across the cards.
+                    .frame(height: 18)
                 PresetThumbnail(preset: preset, curve: curve, constant: constant, highlighted: isSelected)
                     .frame(height: 30)
                 Text(preset.caption)
@@ -177,13 +192,14 @@ private struct PresetCard: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .cardSurface()
             .overlay {
-                RoundedRectangle(cornerRadius: Tokens.Size.cardRadius, style: .continuous)
-                    .strokeBorder(isSelected ? tint : Color.primary.opacity(0.06), lineWidth: isSelected ? 2 : 1)
+                let shape = RoundedRectangle(cornerRadius: Tokens.Size.cardRadius, style: .continuous)
+                shape.strokeBorder(.primary.opacity(0.06))
+                if isSelected { shape.strokeBorder(tint, lineWidth: 2).matchedGeometryEffect(id: "outline", in: outline) }
             }
             .contentShape(RoundedRectangle(cornerRadius: Tokens.Size.cardRadius))
             .opacity(isEnabled ? 1 : 0.55)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(CardButtonStyle())
         .accessibilityLabel(preset.title)
         .accessibilityHint(preset.caption)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
@@ -243,7 +259,8 @@ private struct CurveCard: View {
     private var sensorOptions: [(ControlSensor, String)] {
         let summary = context.store.sensors.summary
         var options: [(ControlSensor, String)] = [(.hottest, String(localized: "Hottest sensor"))]
-        if summary?.cpuHottest != nil {
+        // Also while the cores are too cool to report a figure.
+        if summary?.coversCPU == true {
             options.append((.cpuHottest, String(localized: "CPU hottest")))
             options.append((.cpuAverage, String(localized: "CPU average")))
         }
@@ -338,6 +355,8 @@ private struct SavedCurves: View {
     @State private var renaming: String?
     @State private var name = ""
     @State private var pending: PendingReplace?
+    /// Why the last export or import did nothing.
+    @State private var fileProblem: String?
 
     /// What waits for the owner to confirm replacing curves of the same name.
     private enum PendingReplace: Identifiable {
@@ -358,46 +377,9 @@ private struct SavedCurves: View {
     private var saved: [NamedPreset] { context.settings.stored.fan.saved }
 
     var body: some View {
-        let active = control.activeSavedCurve
-        HStack(spacing: 8) {
-            Text("Saved").foregroundStyle(.secondary)
-            if saved.isEmpty {
-                Text("None yet").foregroundStyle(.tertiary)
-            }
-            ScrollView(.horizontal) {
-                HStack(spacing: 6) {
-                    ForEach(saved, id: \.name) { preset in
-                        Group {
-                            if preset.name == active {
-                                Button(preset.name) { control.applySavedCurve(preset) }.buttonStyle(.borderedProminent)
-                            } else {
-                                Button(preset.name) { control.applySavedCurve(preset) }.buttonStyle(.bordered)
-                            }
-                        }
-                        .buttonBorderShape(.capsule)
-                        .contextMenu {
-                            Button(String(localized: "Rename…")) {
-                                name = preset.name
-                                renaming = preset.name
-                            }
-                            Button(String(localized: "Delete"), role: .destructive) { control.deleteCurve(preset.name) }
-                        }
-                    }
-                }
-            }
-            .scrollIndicators(.hidden)
-            Menu {
-                Button(String(localized: "Save Current Curve…")) {
-                    name = active ?? ""
-                    isSaving = true
-                }
-                Divider()
-                Button(String(localized: "Import…"), action: importPresets)
-                Button(String(localized: "Export Current Curve…"), action: exportPreset)
-            } label: {
-                Label(String(localized: "Curves"), systemImage: "ellipsis.circle")
-            }
-            .fixedSize()
+        VStack(alignment: .leading, spacing: 8) {
+            row
+            if let fileProblem { InlineNotice(text: fileProblem, level: .warning) }
         }
         .alert(String(localized: "Save curve"), isPresented: $isSaving) {
             TextField(String(localized: "Name"), text: $name)
@@ -439,6 +421,50 @@ private struct SavedCurves: View {
         }
     }
 
+    private var row: some View {
+        let active = control.activeSavedCurve
+        return HStack(spacing: 8) {
+            Text("Saved").foregroundStyle(.secondary)
+            if saved.isEmpty {
+                Text("None yet").foregroundStyle(.tertiary)
+            }
+            ScrollView(.horizontal) {
+                HStack(spacing: 6) {
+                    ForEach(saved, id: \.name) { preset in
+                        Group {
+                            if preset.name == active {
+                                Button(preset.name) { control.applySavedCurve(preset) }.buttonStyle(.borderedProminent)
+                            } else {
+                                Button(preset.name) { control.applySavedCurve(preset) }.buttonStyle(.bordered)
+                            }
+                        }
+                        .buttonBorderShape(.capsule)
+                        .contextMenu {
+                            Button(String(localized: "Rename…")) {
+                                name = preset.name
+                                renaming = preset.name
+                            }
+                            Button(String(localized: "Delete"), role: .destructive) { control.deleteCurve(preset.name) }
+                        }
+                    }
+                }
+            }
+            .scrollIndicators(.hidden)
+            Menu {
+                Button(String(localized: "Save Current Curve…")) {
+                    name = active ?? ""
+                    isSaving = true
+                }
+                Divider()
+                Button(String(localized: "Import…"), action: importPresets)
+                Button(String(localized: "Export Current Curve…"), action: exportPreset)
+            } label: {
+                Label(String(localized: "Curves"), systemImage: "ellipsis.circle")
+            }
+            .fixedSize()
+        }
+    }
+
     private var replaceTitle: String {
         switch pending {
         case let .save(name), let .rename(_, name): String(localized: "Replace “\(name)”?")
@@ -469,49 +495,54 @@ private struct SavedCurves: View {
     }
 
     private func importKeepingBoth(_ presets: [NamedPreset], clashes: [String]) {
-        var taken = Set(saved.map(\.name))
-        for var preset in presets {
-            if taken.contains(preset.name) {
-                var number = 2
-                while taken.contains("\(preset.name) \(number)") { number += 1 }
-                preset.name = "\(preset.name) \(number)"
-            }
-            taken.insert(preset.name)
-            context.settings.stored.fan.saved.append(preset)
-        }
+        context.settings.stored.fan.saved.append(contentsOf: NamedPreset.withUniqueNames(presets, besides: Set(saved.map(\.name))))
     }
 
     private func exportPreset() {
         let fan = context.settings.stored.fan
-        let name = control.activeSavedCurve ?? fan.preset.title
+        let name = control.activeSavedCurve ?? FanPreset.custom.title
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "\(name).json"
         panel.allowedContentTypes = [.json]
         guard panel.runModal() == .OK, let url = panel.url else { return }
         let preset = NamedPreset(name: name, curve: fan.customCurve, sensor: fan.sensor)
-        if let data = try? PresetFile.encode([preset]) { try? data.write(to: url, options: .atomic) }
+        fileProblem = FileExport.write(try? PresetFile.encode([preset]), to: url)
     }
 
     private func importPresets() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.json]
-        guard panel.runModal() == .OK, let url = panel.url,
-              let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size < 1_000_000,
-              let data = try? Data(contentsOf: url) else { return }
-        if case let .success(presets) = PresetFile.decode(data) {
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        fileProblem = nil
+        guard let data = FileImport.read(url) else {
+            fileProblem = FileImport.unreadable
+            return
+        }
+        switch PresetFile.decode(data) {
+        case let .success(presets):
             // Curves weaker than macOS are lifted, as everywhere else.
-            let valid = presets.filter { !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.prefix(50).map { preset in
-                NamedPreset(name: preset.name, curve: CurveMath.liftedToFloor(preset.curve), sensor: preset.sensor)
-            }
+            let lifted = presets.map { NamedPreset(name: $0.name, curve: CurveMath.liftedToFloor($0.curve), sensor: $0.sensor) }
             let existing = Set(saved.map(\.name))
-            let clashes = valid.map(\.name).filter { existing.contains($0) }
-            if clashes.isEmpty {
-                context.settings.stored.fan.saved.append(contentsOf: valid)
+            let clashes = lifted.map(\.name).filter { existing.contains($0) }
+            if lifted.isEmpty {
+                fileProblem = String(localized: "Nothing was imported: this file contains no curves.")
+            } else if clashes.isEmpty {
+                context.settings.stored.fan.saved.append(contentsOf: lifted)
             } else {
-                pending = .importing(Array(valid), clashes: clashes)
+                pending = .importing(lifted, clashes: clashes)
             }
-        } else {
-            NSSound.beep()
+        case let .failure(error):
+            fileProblem = error.text
+        }
+    }
+}
+
+extension PresetFile.LoadError {
+    var text: String {
+        switch self {
+        case .malformed: String(localized: "Nothing was imported: this is not a file with fan curves.")
+        case .newerSchema: String(localized: "Nothing was imported: this file is from a newer version of Gliese.")
+        case let .invalidCurve(name): String(localized: "Nothing was imported: the curve “\(name)” cannot be used. Temperature and speed have to rise from point to point.")
         }
     }
 }
@@ -533,20 +564,20 @@ private struct AutoSwitchRow: View {
             ))
             if fan.switchByPowerSource {
                 HStack(spacing: 16) {
-                    picker(String(localized: "On adapter"), \.presetOnAdapter)
-                    picker(String(localized: "On battery"), \.presetOnBattery)
+                    picker(String(localized: "On adapter"), \.presetOnAdapter, .adapter)
+                    picker(String(localized: "On battery"), \.presetOnBattery, .battery)
                     Spacer()
                 }
             }
         }
     }
 
-    private func picker(_ title: String, _ path: WritableKeyPath<FanSettings, FanPreset>) -> some View {
+    private func picker(_ title: String, _ path: WritableKeyPath<FanSettings, FanPreset>, _ source: PowerSource) -> some View {
         Picker(title, selection: Binding(
             get: { context.settings.stored.fan[keyPath: path] },
             set: {
                 context.settings.stored.fan[keyPath: path] = $0
-                context.control.powerChoiceChanged()
+                context.control.powerChoiceChanged(for: source)
             }
         )) {
             ForEach(presets, id: \.self) { Text($0.title).tag($0) }
@@ -617,7 +648,7 @@ private struct ProtectionCard: View {
                     next.criticalCelsius = value
                     control.setProtection(next)
                 }
-                Text("Once engaged, fans gain a quarter of their range every 5 seconds, up to your curve's highest point, until the average falls 8 °C below the first limit. A fixed speed is its own ceiling. Defaults: 100 °C and 108 °C.")
+                Text("Once engaged, fans gain a quarter of their range every 5 seconds, up to your curve's highest point, until the average falls \(Format.temperatureDifference(8, unit: unit)) below the first limit. A fixed speed is its own ceiling. Defaults: \(shown(OverheatProtection.standard.sustainedCelsius)) and \(shown(OverheatProtection.standard.criticalCelsius)).")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -628,7 +659,7 @@ private struct ProtectionCard: View {
             }
             // On or off: protection never passes the owner's curve, so this is what still acts in real overheating.
             InlineNotice(
-                text: String(localized: "Last resort, always on: if the CPU or GPU averages 110 °C, or the battery 55 °C, for 10 seconds, fans go back to macOS control."),
+                text: String(localized: "Last resort, always on: if the CPU or GPU averages \(shown(ChipThermals.thisMac.backstop)), or the battery \(shown(55)), for 10 seconds, fans go back to macOS control."),
                 level: protection.enabled ? .normal : .warning
             )
         }
@@ -639,9 +670,11 @@ private struct ProtectionCard: View {
                 control.setProtection(next)
             }
         } message: {
-            Text("Fans will follow your curve exactly, however hot the CPU or GPU gets, without stepping up toward its top; only the macOS minimum still applies. macOS slows the chip down to protect it, so work gets slower. At 110 °C held for 10 seconds, fans go back to macOS.")
+            Text("Fans will follow your curve exactly, however hot the CPU or GPU gets, without stepping up toward its top; only the macOS minimum still applies. macOS slows the chip down to protect it, so work gets slower. At \(shown(ChipThermals.thisMac.backstop)) held for 10 seconds, fans go back to macOS.")
         }
     }
+
+    private func shown(_ celsius: Double) -> String { Format.temperature(celsius, unit: unit, withUnit: true) }
 
     private func limitRow(_ title: String, value: Double, range: ClosedRange<Double>, set: @escaping (Double) -> Void) -> some View {
         HStack(spacing: 12) {

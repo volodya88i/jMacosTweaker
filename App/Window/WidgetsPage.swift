@@ -74,10 +74,20 @@ struct WidgetsPage: View {
             }
             .cardSurface()
             if !context.modulesHiddenByMenuBar.isEmpty {
+                let names = context.modulesHiddenByMenuBar.map(\.title).joined(separator: ", ")
                 InlineNotice(
-                    text: String(localized: "No room in the menu bar for: \(context.modulesHiddenByMenuBar.map(\.title).joined(separator: ", ")). Turn some modules off, or combine them."),
+                    text: settings.stored.combined
+                        ? String(localized: "No room in the menu bar for: \(names). Turn some modules off.")
+                        : String(localized: "No room in the menu bar for: \(names). Turn some modules off, or combine them."),
                     level: .warning
                 )
+            }
+            // There is no way to ask macOS 27 whether an item fits, so the advice is always there.
+            if #available(macOS 27, *) {
+                Text("If an item is missing, the menu bar is full or the item is turned off in System Settings. Combining modules into one item saves the most room.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Text("Modules that are off use no resources. Drag a module by its handle to change its place in the menu bar.")
                 .font(.caption)
@@ -104,7 +114,7 @@ private struct ModuleDropDelegate: DropDelegate {
 
     func dropEntered(info: DropInfo) {
         guard let dragging, dragging != target else { return }
-        withAnimation(.snappy(duration: 0.25)) { settings.moveWidget(dragging, to: target) }
+        withMotion(.snappy(duration: 0.25)) { settings.moveWidget(dragging, to: target) }
     }
 
     func dropUpdated(info: DropInfo) -> DropProposal? {
@@ -160,16 +170,57 @@ private struct ModuleRow: View {
         .clipped()
         .opacity(isDragging ? 0.45 : 1)
         .contextMenu {
-            Button(String(localized: "Move Up")) { settings.moveWidget(config.module, by: -1) }.disabled(!canMoveUp)
-            Button(String(localized: "Move Down")) { settings.moveWidget(config.module, by: 1) }.disabled(!canMoveDown)
+            Button(String(localized: "Move Up")) { move(by: -1) }.disabled(!canMoveUp)
+            Button(String(localized: "Move Down")) { move(by: 1) }.disabled(!canMoveDown)
         }
-        .accessibilityAction(named: String(localized: "Move Up")) { settings.moveWidget(config.module, by: -1) }
-        .accessibilityAction(named: String(localized: "Move Down")) { settings.moveWidget(config.module, by: 1) }
+        .accessibilityAction(named: String(localized: "Move Up")) { move(by: -1) }
+        .accessibilityAction(named: String(localized: "Move Down")) { move(by: 1) }
+    }
+
+    private func move(by offset: Int) {
+        settings.moveWidget(config.module, by: offset, among: context.store.availability.isAvailable)
     }
 
     private var header: some View {
-        // The chevron sits in its own column, centered between the card's edge and the icon. The whole row expands
-        // it, so it is not a small target; the switch and the handle keep their own clicks.
+        // The chevron sits in its own column, centered between the card's edge and the icon. Everything up to the
+        // switch is one button, so it is not a small target; the switch and the handle keep their own clicks.
+        HStack(spacing: 11) {
+            Button {
+                withMotion(.snappy(duration: 0.28)) { isExpanded.toggle() }
+            } label: {
+                disclosure
+            }
+            .buttonStyle(UndimmedButtonStyle())
+            .disabled(!config.enabled)
+            .accessibilityLabel(config.module.title)
+            .accessibilityValue(summary + (isExpanded ? ", " + String(localized: "expanded") : ""))
+            .accessibilityHint(config.enabled ? String(localized: "Shows the module's options") : "")
+            Toggle(config.module.title, isOn: Binding(
+                get: { config.enabled },
+                set: { value in
+                    settings.updateWidget(config.module) { $0.enabled = value }
+                    if !value { isExpanded = false }
+                }
+            ))
+            .labelsHidden()
+            .toggleStyle(.switch)
+            .controlSize(.small)
+            Image(systemName: "line.3.horizontal")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.tertiary)
+                .frame(width: 26, height: 30)
+                .contentShape(Rectangle())
+                .onDrag {
+                    onDragStart()
+                    return NSItemProvider(object: config.module.rawValue as NSString)
+                }
+                .help(String(localized: "Drag to change the order in the menu bar"))
+                .accessibilityHidden(true)
+        }
+        .padding(.trailing, 10)
+    }
+
+    private var disclosure: some View {
         HStack(spacing: 11) {
             Image(systemName: "chevron.right")
                 .font(.system(size: 11, weight: .bold))
@@ -193,44 +244,17 @@ private struct ModuleRow: View {
                     .background(.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                     .accessibilityHidden(true)
             }
-            Toggle(config.module.title, isOn: Binding(
-                get: { config.enabled },
-                set: { value in
-                    settings.updateWidget(config.module) { $0.enabled = value }
-                    if !value { isExpanded = false }
-                }
-            ))
-            .labelsHidden()
-            .toggleStyle(.switch)
-            .controlSize(.small)
-            Image(systemName: "line.3.horizontal")
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(.tertiary)
-                .frame(width: 26, height: 30)
-                .contentShape(Rectangle())
-                .onDrag {
-                    onDragStart()
-                    return NSItemProvider(object: config.module.rawValue as NSString)
-                }
-                .help(String(localized: "Drag to change the order in the menu bar"))
-                .accessibilityHidden(true)
         }
+        // Inside the button, so the space around the text expands the row too.
         .padding(.leading, 11)
-        .padding(.trailing, 10)
         .padding(.vertical, 9)
         .contentShape(Rectangle())
-        .onTapGesture {
-            guard config.enabled else { return }
-            withAnimation(.snappy(duration: 0.28)) { isExpanded.toggle() }
-        }
-        .accessibilityAddTraits(config.enabled ? .isButton : [])
-        .accessibilityHint(config.enabled ? String(localized: "Shows the module's options") : "")
     }
 
     /// What the module does now, in one line, so a collapsed row still says it.
     private var summary: String {
         guard config.enabled else { return String(localized: "Off") }
-        var parts = [config.style.title, String(localized: "every \(Int(config.interval)) s")]
+        var parts = [config.module.styleTitle(config.style), String(localized: "every \(Int(config.interval)) s")]
         switch config.visibility {
         case .always: break
         case .above: parts.append(String(localized: "above a value"))
@@ -248,6 +272,13 @@ private struct ModuleRow: View {
             showsLabel: config.showsLabel,
             history: config.style == .sparkline ? WidgetEvaluator.recentHistory(config.module, store: context.store) : []
         )
+    }
+}
+
+private extension Module {
+    /// The Battery module's small graph draws the power the Mac uses, not the charge, so it says so.
+    func styleTitle(_ style: WidgetStyle) -> String {
+        self == .battery && style == .sparkline ? String(localized: "Power graph") : style.title
     }
 }
 
@@ -337,7 +368,7 @@ private struct WidgetOptions: View {
                     get: { config.style },
                     set: { value in update { $0.style = value } }
                 )) {
-                    ForEach(config.module.allowedStyles, id: \.self) { Text($0.title).tag($0) }
+                    ForEach(config.module.allowedStyles, id: \.self) { Text(config.module.styleTitle($0)).tag($0) }
                 }
                 .labelsHidden()
                 .fixedSize()

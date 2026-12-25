@@ -90,24 +90,66 @@ public final class CPUReader: CPUReading, @unchecked Sendable {
     }
 }
 
-/// Maps each logical CPU to its cluster kind from the device tree. Empty on Intel, where every core is `.unknown`.
+/// Maps each logical CPU to its core type. Empty on Intel, where every core is `.unknown`.
+///
+/// The device tree marks each core with a letter, P, M or E from fast to slow, and the performance report uses the same
+/// letters. What they stand for changed: P is a performance core up to M4 and a super core from M5 on. macOS names its
+/// levels itself, fastest first, so the letters are matched to those names.
 public enum CPUTopology {
+    static let letters: [Character] = ["P", "M", "E"]
+
     public static func coreKinds() -> [CPUCoreKind] {
+        let clusters = clusterLetters()
+        guard let last = clusters.keys.max() else { return [] }
+        let kinds = kinds(of: Set(clusters.values), levels: levelNames())
+        return (0...last).map { clusters[$0].flatMap { kinds[$0] } ?? .unknown }
+    }
+
+    /// The letters this Mac's cores have, with what they mean here.
+    static func clusterKinds() -> [Character: CPUCoreKind] {
+        kinds(of: Set(clusterLetters().values), levels: levelNames())
+    }
+
+    static func kinds(of present: Set<Character>, levels: [String]) -> [Character: CPUCoreKind] {
+        let sorted = letters.filter(present.contains)
+        let named: [CPUCoreKind] = levels.map { name in
+            switch name {
+            case "Super": .superCore
+            case "Performance": .performance
+            case "Efficiency": .efficiency
+            default: .unknown
+            }
+        }
+        // Should the two ever disagree, the letters keep the meaning they had when there were only two of them.
+        let kinds = named.count == sorted.count && !named.contains(.unknown)
+            ? named : sorted.map { $0 == "E" ? .efficiency : $0 == "P" ? .performance : .unknown }
+        return Dictionary(uniqueKeysWithValues: zip(sorted, kinds))
+    }
+
+    /// `hw.perflevel0.name` and so on. Level 0 is the fastest.
+    private static func levelNames() -> [String] {
+        var count: Int32 = 0
+        var size = MemoryLayout<Int32>.size
+        guard sysctlbyname("hw.nperflevels", &count, &size, nil, 0) == 0 else { return [] }
+        return (0..<max(count, 0)).compactMap { SystemFacts.text("hw.perflevel\($0).name") }
+    }
+
+    /// The letter of each logical CPU.
+    private static func clusterLetters() -> [Int: Character] {
         var iterator: io_iterator_t = 0
         let plane = IORegistryEntryFromPath(kIOMainPortDefault, "IODeviceTree:/cpus")
-        guard plane != 0 else { return [] }
+        guard plane != 0 else { return [:] }
         defer { IOObjectRelease(plane) }
-        guard IORegistryEntryGetChildIterator(plane, "IODeviceTree", &iterator) == KERN_SUCCESS else { return [] }
+        guard IORegistryEntryGetChildIterator(plane, "IODeviceTree", &iterator) == KERN_SUCCESS else { return [:] }
         defer { IOObjectRelease(iterator) }
-        var byIndex: [Int: CPUCoreKind] = [:]
+        var result: [Int: Character] = [:]
         while case let entry = IOIteratorNext(iterator), entry != 0 {
             defer { IOObjectRelease(entry) }
             guard let id = integerProperty(entry, "logical-cpu-id"),
-                  let type = property(entry, "cluster-type")?.first else { continue }
-            byIndex[id] = type == UInt8(ascii: "P") ? .performance : type == UInt8(ascii: "E") ? .efficiency : .unknown
+                  let letter = property(entry, "cluster-type")?.first.map({ Character(Unicode.Scalar($0)) }) else { continue }
+            result[id] = letter
         }
-        guard let maxIndex = byIndex.keys.max() else { return [] }
-        return (0...maxIndex).map { byIndex[$0] ?? .unknown }
+        return result
     }
 
     private static func property(_ entry: io_registry_entry_t, _ name: String) -> Data? {

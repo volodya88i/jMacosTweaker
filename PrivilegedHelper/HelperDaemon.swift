@@ -5,12 +5,13 @@ import IOKit
 import IOKit.pwr_mgt
 import os
 import Shared
+import SystemConfiguration
 
 /// Owns the listener and the control loop. All state goes through one serial queue. The loop timer exists only while
 /// something is being controlled, so an idle helper does nothing at all.
-final class HelperDaemon: NSObject, NSXPCListenerDelegate, HelperXPC, @unchecked Sendable {
+final class HelperDaemon: NSObject, NSXPCListenerDelegate, @unchecked Sendable {
     private static let logger = Logger(subsystem: "com.jmacostweaker.helper", category: "daemon")
-    private static let maxPayload = 64 * 1024
+    fileprivate static let maxPayload = 64 * 1024
 
     // IOMessage.h defines these as macros, which Swift does not import.
     private static let messageCanSystemSleep: natural_t = 0xE000_0270
@@ -24,7 +25,10 @@ final class HelperDaemon: NSObject, NSXPCListenerDelegate, HelperXPC, @unchecked
     private let pin: PinnedClient?
     private let listener = NSXPCListener(machServiceName: helperMachServiceName)
     private var timer: (any DispatchSourceTimer)?
-    private var connections = 0
+    /// Looks after the loop from a queue of its own, which a hang in the loop cannot hold up.
+    private let watchdog = Watchdog()
+    private let watchQueue = DispatchQueue(label: "com.jmacostweaker.helper.watchdog", qos: .userInitiated)
+    private var watchTimer: (any DispatchSourceTimer)?
     private var powerPort: IONotificationPortRef?
     private var powerNotifier: io_object_t = 0
     private var rootPowerConnection: io_connect_t = 0
@@ -39,16 +43,16 @@ final class HelperDaemon: NSObject, NSXPCListenerDelegate, HelperXPC, @unchecked
     }
 
     func run() -> Never {
+        // First of all, so a stop during the restore below still finishes it.
+        handleTermination()
         queue.sync {
-            core.start()
+            step(isLong: true) { core.start(now: now) }
             Self.logger.notice("Startup restore finished, \(ProcessInfo.processInfo.systemUptime, privacy: .public) s after boot")
-            rearm()
         }
         listener.delegate = self
         listener.resume()
         Self.logger.notice("Listening, \(ProcessInfo.processInfo.systemUptime, privacy: .public) s after boot")
         registerForPower()
-        handleTermination()
         dispatchMain()
     }
 
@@ -65,116 +69,108 @@ final class HelperDaemon: NSObject, NSXPCListenerDelegate, HelperXPC, @unchecked
         // refused a pin that is not plain hex, so nothing can be injected into the requirement text.
         if let pin { connection.setCodeSigningRequirement("cdhash H\"\(pin.cdhash.lowercased())\"") }
         connection.exportedInterface = NSXPCInterface(with: HelperXPC.self)
-        connection.exportedObject = self
-        let closed: @Sendable () -> Void = { [weak self] in self?.connectionClosed() }
+        let client = ClientID(process: withUnsafeBytes(of: token) { Data($0) }, user: connection.effectiveUserIdentifier)
+        connection.exportedObject = ClientSession(daemon: self, client: client)
+        let closed: @Sendable () -> Void = { [weak self] in self?.connectionClosed(client) }
         connection.invalidationHandler = closed
         // Counted before the connection can close. The other order let a connection that died at once be counted down
         // first and up second, so the count never reached zero again and the app quitting went unnoticed.
-        queue.async {
-            self.connections += 1
-            self.core.clientConnected(now: self.now)
-        }
+        queue.async { self.core.clientConnected(client, now: self.now) }
         connection.resume()
         return true
     }
 
-    private func connectionClosed() {
+    private func connectionClosed(_ client: ClientID) {
         queue.async {
-            self.connections = max(self.connections - 1, 0)
-            if self.connections == 0 {
-                self.core.clientDisconnected(now: self.now)
-                self.rearm()
-            }
+            self.core.clientDisconnected(client, now: self.now)
+            self.rearm()
         }
     }
 
     /// The token is not public API on `NSXPCConnection`. Without it, the connection is refused.
     private static func auditToken(of connection: NSXPCConnection) -> audit_token_t? {
-        guard let value = connection.value(forKey: "auditToken") as? NSValue else { return nil }
+        // Asking for a key that is gone would end the helper.
+        guard connection.responds(to: NSSelectorFromString("auditToken")),
+              let value = connection.value(forKey: "auditToken") as? NSValue else { return nil }
         var token = audit_token_t()
         value.getValue(&token, size: MemoryLayout<audit_token_t>.size)
         return token
     }
 
-    // MARK: HelperXPC
+    /// Nil while nobody is logged in at the screen.
+    private static func consoleUser() -> UInt32? {
+        var user: uid_t = 0
+        guard let name = SCDynamicStoreCopyConsoleUser(nil, &user, nil) as String?, name != "loginwindow" else { return nil }
+        return user
+    }
 
-    func status(reply: @escaping @Sendable (Data?) -> Void) {
+    // MARK: Requests
+
+    /// Calls `body` on the control queue if `client` may change something, and answers with its error or the new state.
+    fileprivate func change(for client: ClientID, reply: @escaping @Sendable (Data?) -> Void, _ body: @escaping @Sendable () -> String?) {
+        queue.async {
+            guard client.mayWrite(consoleUser: Self.consoleUser()) else { return self.refuseOtherUser(reply: reply) }
+            let error = body()
+            reply(self.encodedReply(error: error))
+        }
+    }
+
+    fileprivate func status(reply: @escaping @Sendable (Data?) -> Void) {
         queue.async { reply(self.encodedReply(error: nil)) }
     }
 
-    func heartbeat() {
-        queue.async { self.core.heartbeat(now: self.now) }
+    fileprivate func heartbeat(from client: ClientID) {
+        queue.async { self.core.heartbeat(from: client, now: self.now) }
     }
 
-    func applyFans(_ request: Data, reply: @escaping @Sendable (Data?) -> Void) {
-        queue.async {
-            guard request.count <= Self.maxPayload, let decoded = try? JSONDecoder().decode(FanRequest.self, from: request) else {
-                reply(self.encodedReply(error: "The request could not be read."))
-                return
-            }
-            if decoded.policies.values.contains(where: { $0 != .system }), let tool = self.blocker(.fans) {
-                reply(self.encodedReply(error: "The background helper of \(tool.name) is running. Stop it before using fan control."))
-                return
-            }
-            let result = self.core.applyFans(decoded, now: self.now)
-            self.rearm()
-            reply(self.encodedReply(error: Self.message(result)))
-        }
+    /// On the control queue.
+    fileprivate func applyFans(_ request: FanRequest, from client: ClientID) -> String? {
+        step(isLong: !core.hasReadSensors) { Self.message(core.applyFans(request, from: client, now: now)) }
     }
 
-    func applyCharge(_ request: Data, reply: @escaping @Sendable (Data?) -> Void) {
-        queue.async {
-            guard request.count <= Self.maxPayload, let decoded = try? JSONDecoder().decode(ChargeRequest.self, from: request) else {
-                reply(self.encodedReply(error: "The request could not be read."))
-                return
-            }
-            if decoded.enabled || decoded.pause != nil, let tool = self.blocker(.charging) {
-                reply(self.encodedReply(error: "The background helper of \(tool.name) is running. Stop it before using the charge limit."))
-                return
-            }
-            let result = self.core.applyCharge(decoded, now: self.now)
-            self.rearm()
-            reply(self.encodedReply(error: Self.message(result)))
-        }
+    /// On the control queue.
+    fileprivate func applyCharge(_ request: ChargeRequest) -> String? {
+        step(isLong: core.listsSensorsNext) { Self.message(core.applyCharge(request, now: now)) }
+    }
+
+    /// On the control queue.
+    fileprivate func restoreDefaults() -> String? {
+        step(isLong: false) { core.restoreDefaults() }
+        return nil
     }
 
     /// Runs `/usr/bin/pmset` with arguments built from two closed enums. Nothing from the request reaches it as text.
-    func applyEnergy(_ request: Data, reply: @escaping @Sendable (Data?) -> Void) {
+    fileprivate func applyEnergy(_ request: EnergyRequest, for client: ClientID, reply: @escaping @Sendable (Data?) -> Void) {
+        guard client.mayWrite(consoleUser: Self.consoleUser()) else { return refuseOtherUser(reply: reply) }
         energyQueue.async {
-            var error: String?
-            if request.count <= Self.maxPayload, let decoded = try? JSONDecoder().decode(EnergyRequest.self, from: request) {
-                error = EnergyControl.apply(decoded, run: PowerTool.run)
-            } else {
-                error = "The request could not be read."
-            }
+            let error = EnergyControl.apply(request, run: PowerTool.run)
             if let error { Self.logger.error("\(error, privacy: .public)") }
             // The status in the reply belongs to the control queue.
-            let result = error
-            self.queue.async { reply(self.encodedReply(error: result)) }
+            self.queue.async { reply(self.encodedReply(error: error)) }
         }
     }
 
-    func restoreDefaults(reply: @escaping @Sendable (Data?) -> Void) {
-        queue.async {
-            self.core.restoreDefaults()
-            self.rearm()
-            reply(self.encodedReply(error: nil))
+    /// Hands one checked number to macOS's own charge limit. It never waits for the effect, which can take a minute.
+    fileprivate func applyChargeLimit(_ request: ChargeLimitRequest, for client: ClientID, reply: @escaping @Sendable (Data?) -> Void) {
+        guard client.mayWrite(consoleUser: Self.consoleUser()) else { return refuseOtherUser(reply: reply) }
+        energyQueue.async {
+            let error = SystemChargeLimit.apply(request.limit)
+            if let error { Self.logger.error("\(error, privacy: .public)") }
+            self.queue.async { reply(self.encodedReply(error: error)) }
         }
     }
 
-    private func blocker(_ area: ControlArea) -> KnownTool? {
-        ConflictDetector.blocker(in: ConflictDetector.detect(), area: area)
+    private func refuseOtherUser(reply: @escaping @Sendable (Data?) -> Void) {
+        queue.async { reply(self.encodedReply(error: "Another user is using this Mac now, so nothing was changed.")) }
+    }
+
+    fileprivate func refuse(reply: @escaping @Sendable (Data?) -> Void) {
+        queue.async { reply(self.encodedReply(error: "The request could not be read.")) }
     }
 
     private static func message(_ result: Result<Void, ControlCore.RequestError>) -> String? {
         guard case let .failure(error) = result else { return nil }
-        switch error {
-        case .unavailable: return "This control is not available on this Mac."
-        case let .unknownFan(fan): return "Fan \(fan + 1) does not exist."
-        case .invalidCurve: return "The curve is not valid."
-        case .invalidPercent: return "The speed is out of range."
-        case .storageFailed: return "The setting could not be saved."
-        }
+        return error.message
     }
 
     private func encodedReply(error: String?) -> Data? {
@@ -183,7 +179,36 @@ final class HelperDaemon: NSObject, NSXPCListenerDelegate, HelperXPC, @unchecked
 
     // MARK: Loop
 
+    /// Everything that reads or writes hardware runs through here, so the watchdog sees a hang wherever it happens.
+    private func step<Value>(isLong: Bool, _ body: () -> Value) -> Value {
+        watchdog.begin(isLong: isLong)
+        startWatching()
+        let result = body()
+        rearm()
+        return result
+    }
+
+    private func startWatching() {
+        guard watchTimer == nil else { return }
+        let source = DispatchSource.makeTimerSource(queue: watchQueue)
+        source.schedule(deadline: .now() + Watchdog.interval, repeating: Watchdog.interval, leeway: .milliseconds(500))
+        source.setEventHandler { [watchdog] in
+            guard watchdog.look() else { return }
+            Self.logger.fault("The control loop hangs. Restarting, which hands the fans back.")
+            // Not `exit`, which could wait for the queue that hangs. launchd starts the helper again after a failure, and
+            // its first act is to undo what the restore record lists.
+            _exit(EXIT_FAILURE)
+        }
+        source.resume()
+        watchTimer = source
+    }
+
     private func rearm() {
+        watchdog.end(expectsMore: core.needsTimer)
+        if !core.needsTimer {
+            watchTimer?.cancel()
+            watchTimer = nil
+        }
         if core.needsTimer {
             guard timer == nil else { return }
             let source = DispatchSource.makeTimerSource(queue: queue)
@@ -191,11 +216,10 @@ final class HelperDaemon: NSObject, NSXPCListenerDelegate, HelperXPC, @unchecked
             source.setEventHandler { [weak self] in
                 guard let self else { return }
                 let previous = self.core.lastError
-                self.core.tick(now: self.now)
+                self.step(isLong: self.core.listsSensorsNext) { self.core.tick(now: self.now) }
                 if let error = self.core.lastError, error != previous {
                     Self.logger.error("\(error, privacy: .public)")
                 }
-                self.rearm()
             }
             source.resume()
             timer = source
@@ -221,15 +245,13 @@ final class HelperDaemon: NSObject, NSXPCListenerDelegate, HelperXPC, @unchecked
     private func powerEvent(message: natural_t, argument: UnsafeMutableRawPointer?) {
         switch message {
         case Self.messageSystemWillSleep:
-            core.willSleep()
-            rearm()
+            step(isLong: true) { core.willSleep(now: now) }
             Self.logger.notice("Sleep: fans under control after hand-back: \(self.core.status(protocolVersion: helperProtocolVersion).fansUnderControl.count, privacy: .public)")
             IOAllowPowerChange(rootPowerConnection, Int(bitPattern: argument))
         case Self.messageCanSystemSleep:
             IOAllowPowerChange(rootPowerConnection, Int(bitPattern: argument))
         case Self.messageSystemHasPoweredOn:
-            core.didWake(now: now)
-            rearm()
+            step(isLong: true) { core.didWake(now: now) }
             Self.logger.notice("Wake: control evaluated")
         default:
             break
@@ -241,10 +263,59 @@ final class HelperDaemon: NSObject, NSXPCListenerDelegate, HelperXPC, @unchecked
         signal(SIGTERM, SIG_IGN)
         let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: queue)
         source.setEventHandler { [weak self] in
-            self?.core.prepareForExit()
+            guard let self else { exit(0) }
+            self.step(isLong: true) { self.core.prepareForExit() }
             exit(0)
         }
         source.resume()
         signalSource = source
+    }
+}
+
+/// What one connection can ask for. Each has its own, so the daemon knows whose request it is.
+private final class ClientSession: NSObject, HelperXPC, @unchecked Sendable {
+    private let daemon: HelperDaemon
+    private let client: ClientID
+
+    init(daemon: HelperDaemon, client: ClientID) {
+        self.daemon = daemon
+        self.client = client
+    }
+
+    func status(reply: @escaping @Sendable (Data?) -> Void) {
+        daemon.status(reply: reply)
+    }
+
+    func heartbeat() {
+        daemon.heartbeat(from: client)
+    }
+
+    func applyFans(_ request: Data, reply: @escaping @Sendable (Data?) -> Void) {
+        guard let decoded = decode(FanRequest.self, from: request) else { return daemon.refuse(reply: reply) }
+        daemon.change(for: client, reply: reply) { [daemon, client] in daemon.applyFans(decoded, from: client) }
+    }
+
+    func applyCharge(_ request: Data, reply: @escaping @Sendable (Data?) -> Void) {
+        guard let decoded = decode(ChargeRequest.self, from: request) else { return daemon.refuse(reply: reply) }
+        daemon.change(for: client, reply: reply) { [daemon] in daemon.applyCharge(decoded) }
+    }
+
+    func applyEnergy(_ request: Data, reply: @escaping @Sendable (Data?) -> Void) {
+        guard let decoded = decode(EnergyRequest.self, from: request) else { return daemon.refuse(reply: reply) }
+        daemon.applyEnergy(decoded, for: client, reply: reply)
+    }
+
+    func applyChargeLimit(_ request: Data, reply: @escaping @Sendable (Data?) -> Void) {
+        guard let decoded = decode(ChargeLimitRequest.self, from: request) else { return daemon.refuse(reply: reply) }
+        daemon.applyChargeLimit(decoded, for: client, reply: reply)
+    }
+
+    func restoreDefaults(reply: @escaping @Sendable (Data?) -> Void) {
+        daemon.change(for: client, reply: reply) { [daemon] in daemon.restoreDefaults() }
+    }
+
+    private func decode<Request: Decodable>(_ type: Request.Type, from data: Data) -> Request? {
+        guard data.count <= HelperDaemon.maxPayload else { return nil }
+        return try? JSONDecoder().decode(type, from: data)
     }
 }

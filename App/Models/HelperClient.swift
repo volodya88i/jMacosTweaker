@@ -1,6 +1,5 @@
 import Foundation
 import Observation
-import Security
 import Shared
 
 enum HelperState: Equatable {
@@ -31,8 +30,17 @@ final class HelperClient {
     /// holds no fan request, and asking again is safe.
     @ObservationIgnored var onInterruption: () -> Void = {}
     private static let maxMissedBeats = 6
+    /// Answers in place of the installed helper, which no test may reach.
+    @ObservationIgnored private let standIn: (any HelperXPC)?
+
+    init(standIn: (any HelperXPC)? = nil) {
+        self.standIn = standIn
+        // Read at launch. Later, the file may be another build.
+        _ = OwnCode.hash
+    }
 
     private func proxy(onError: @escaping @Sendable (any Error) -> Void) -> (any HelperXPC)? {
+        if let standIn { return standIn }
         let active: NSXPCConnection
         if let connection {
             active = connection
@@ -68,6 +76,7 @@ final class HelperClient {
 
     /// Works out the state without trusting anything the helper says about itself.
     func refresh() async {
+        if standIn != nil { return await askStatus() }
         guard FileManager.default.fileExists(atPath: HelperPaths.launchDaemon) else {
             update(\.state, .notInstalled)
             update(\.status, nil)
@@ -75,7 +84,7 @@ final class HelperClient {
         }
         if let data = FileManager.default.contents(atPath: HelperPaths.pinFile),
            let pin = try? JSONDecoder().decode(PinnedClient.self, from: data),
-           let own = Self.ownCodeHash {
+           let own = OwnCode.hash {
             guard own.lowercased() == pin.cdhash.lowercased() else {
                 update(\.state, .needsRepin)
                 update(\.status, nil)
@@ -87,24 +96,39 @@ final class HelperClient {
                 return
             }
         }
+        await askStatus()
+    }
+
+    private func askStatus() async {
         await send { proxy, reply in proxy.status(reply: reply) }
     }
 
-    func applyFans(_ request: FanRequest) async {
-        guard let data = try? JSONEncoder().encode(request) else { return }
-        await send { proxy, reply in proxy.applyFans(data, reply: reply) }
+    /// Whether the helper answered, yes or no.
+    func applyFans(_ request: FanRequest) async -> Bool {
+        guard let data = try? JSONEncoder().encode(request) else { return true }
+        let reply = await send { proxy, reply in proxy.applyFans(data, reply: reply) }
         updateHeartbeat()
+        return reply != nil
     }
 
-    func applyCharge(_ request: ChargeRequest) async {
-        guard let data = try? JSONEncoder().encode(request) else { return }
-        await send { proxy, reply in proxy.applyCharge(data, reply: reply) }
+    /// Whether the helper answered, yes or no.
+    func applyCharge(_ request: ChargeRequest) async -> Bool {
+        guard let data = try? JSONEncoder().encode(request) else { return true }
+        return await send { proxy, reply in proxy.applyCharge(data, reply: reply) } != nil
     }
 
     /// Returns what went wrong, or nil. An error here concerns only this request, so it is not kept as the helper's own.
     func applyEnergy(_ request: EnergyRequest) async -> String? {
         guard let data = try? JSONEncoder().encode(request) else { return nil }
         let reply = await send { proxy, reply in proxy.applyEnergy(data, reply: reply) }
+        update(\.lastError, reply?.status.lastError)
+        return reply == nil ? String(localized: "The helper is not responding.") : reply?.error
+    }
+
+    /// Returns what went wrong, or nil. Like the energy mode, this belongs to macOS once it is set.
+    func applyChargeLimit(_ limit: Int) async -> String? {
+        guard let data = try? JSONEncoder().encode(ChargeLimitRequest(limit: limit)) else { return nil }
+        let reply = await send { proxy, reply in proxy.applyChargeLimit(data, reply: reply) }
         update(\.lastError, reply?.status.lastError)
         return reply == nil ? String(localized: "The helper is not responding.") : reply?.error
     }
@@ -187,20 +211,6 @@ final class HelperClient {
         missedBeats = 0
         if let activity { ProcessInfo.processInfo.endActivity(activity) }
         activity = nil
-    }
-
-    /// This build's code hash. It cannot change while the app runs, so it is read once.
-    static let ownCodeHash: String? = readOwnCodeHash()
-
-    private static func readOwnCodeHash() -> String? {
-        var code: SecCode?
-        guard SecCodeCopySelf([], &code) == errSecSuccess, let code else { return nil }
-        var staticCode: SecStaticCode?
-        guard SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess, let staticCode else { return nil }
-        var information: CFDictionary?
-        guard SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &information) == errSecSuccess,
-              let info = information as? [String: Any], let unique = info[kSecCodeInfoUnique as String] as? Data else { return nil }
-        return unique.map { String(format: "%02x", $0) }.joined()
     }
 }
 

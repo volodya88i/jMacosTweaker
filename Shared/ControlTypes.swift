@@ -64,20 +64,20 @@ public enum FanResponse: String, Codable, CaseIterable, Hashable, Sendable {
     }
 }
 
-/// The owner's overheat protection. Missing means the defaults. The helper clamps every value, and keeps a last-resort
-/// hand-back to macOS that no setting removes.
+/// The owner's overheat protection. Missing means the defaults for this chip. The helper clamps every value, and keeps a
+/// last-resort hand-back to macOS that no setting removes.
 public struct OverheatProtection: Codable, Hashable, Sendable {
     public var enabled: Bool
     /// CPU or GPU averaged over 10 s at or above this raises fans in steps.
     public var sustainedCelsius: Double
-    /// A single CPU or GPU reading at or above this sends fans to maximum at once.
+    /// Two CPU or GPU readings in a row at or above this send a curve to its top point at once.
     public var criticalCelsius: Double
 
-    public static let sustainedRange = 85.0...105.0
-    public static let criticalRange = 95.0...110.0
+    public static var sustainedRange: ClosedRange<Double> { ChipThermals.thisMac.sustainedRange }
+    public static var criticalRange: ClosedRange<Double> { ChipThermals.thisMac.criticalRange }
     /// The critical limit sits at least this far above the sustained one.
     public static let minimumGap = 3.0
-    public static let standard = OverheatProtection(enabled: true, sustainedCelsius: 100, criticalCelsius: 108)
+    public static var standard: OverheatProtection { ChipThermals.thisMac.standard }
 
     public init(enabled: Bool, sustainedCelsius: Double, criticalCelsius: Double) {
         self.enabled = enabled
@@ -85,11 +85,15 @@ public struct OverheatProtection: Codable, Hashable, Sendable {
         self.criticalCelsius = criticalCelsius
     }
 
-    /// Brings any value, from any source, back into the allowed ranges.
-    public var clamped: OverheatProtection {
-        let sustained = sustainedCelsius.isFinite ? min(max(sustainedCelsius, Self.sustainedRange.lowerBound), Self.sustainedRange.upperBound) : 100
-        let lowestCritical = max(Self.criticalRange.lowerBound, sustained + Self.minimumGap)
-        let critical = criticalCelsius.isFinite ? min(max(criticalCelsius, lowestCritical), Self.criticalRange.upperBound) : 108
+    /// Brings any value, from any source, back into the ranges allowed on this Mac.
+    public var clamped: OverheatProtection { clamped(for: .thisMac) }
+
+    public func clamped(for chip: ChipThermals) -> OverheatProtection {
+        let sustained = sustainedCelsius.isFinite
+            ? min(max(sustainedCelsius, chip.sustainedRange.lowerBound), chip.sustainedRange.upperBound) : chip.standard.sustainedCelsius
+        let lowestCritical = max(chip.criticalRange.lowerBound, sustained + Self.minimumGap)
+        let critical = criticalCelsius.isFinite ? min(max(criticalCelsius, lowestCritical), chip.criticalRange.upperBound)
+            : max(chip.standard.criticalCelsius, lowestCritical)
         return OverheatProtection(enabled: enabled, sustainedCelsius: sustained, criticalCelsius: critical)
     }
 }
@@ -184,11 +188,13 @@ public struct HelperStatus: Codable, Hashable, Sendable {
     public var appWentSilent: Bool?
     /// Set while a curve is at its bottom and macOS has the fans: the temperature above which the curve takes over.
     public var autoUntil: Double?
+    /// A sentence about something that is not an error, such as another program holding a fan. Optional like the others.
+    public var notice: String?
 
     public init(
         protocolVersion: Int, fanCapability: Capability, chargeCapability: Capability, fanRequest: FanRequest?,
         chargeRequest: ChargeRequest, chargeAction: ChargeAction, fansUnderControl: [Int], targets: [Int: Double],
-        supervisorReason: String?, lastError: String?, appWentSilent: Bool? = nil, autoUntil: Double? = nil
+        supervisorReason: String?, lastError: String?, appWentSilent: Bool? = nil, autoUntil: Double? = nil, notice: String? = nil
     ) {
         self.protocolVersion = protocolVersion
         self.fanCapability = fanCapability
@@ -202,6 +208,7 @@ public struct HelperStatus: Codable, Hashable, Sendable {
         self.lastError = lastError
         self.appWentSilent = appWentSilent
         self.autoUntil = autoUntil
+        self.notice = notice
     }
 }
 
@@ -223,10 +230,13 @@ public struct HelperReply: Codable, Sendable {
     func applyFans(_ request: Data, reply: @escaping @Sendable (Data?) -> Void)
     func applyCharge(_ request: Data, reply: @escaping @Sendable (Data?) -> Void)
     func applyEnergy(_ request: Data, reply: @escaping @Sendable (Data?) -> Void)
+    func applyChargeLimit(_ request: Data, reply: @escaping @Sendable (Data?) -> Void)
     func heartbeat()
     func restoreDefaults(reply: @escaping @Sendable (Data?) -> Void)
 }
 
+/// The app was called jMacosTweaker up to version 0.3.4. Identifiers and folders keep that name, so that settings, history and
+/// the helper carry over.
 public enum HelperPaths {
     public static let binary = "/Library/PrivilegedHelperTools/com.jmacostweaker.helper"
     public static let launchDaemon = "/Library/LaunchDaemons/com.jmacostweaker.helper.plist"
@@ -234,8 +244,11 @@ public enum HelperPaths {
     public static let pinFile = supportDirectory + "/pinned-client.json"
     public static let journalFile = supportDirectory + "/restore-journal.json"
     public static let chargeFile = supportDirectory + "/charge-policy.json"
+    /// The limit macOS had before one below 80% was set. `uninstall_helper.sh` looks for it too.
+    public static let chargeLimitFile = supportDirectory + "/charge-limit.json"
+    public static let undoChargeLimitOption = "--undo-charge-limit"
     public static let unverifiedFlagFile = supportDirectory + "/allow-unverified-control"
-    public static let installedApp = "/Applications/jMacosTweaker.app"
+    public static let installedApp = "/Applications/Gliese.app"
 }
 
 /// The root-owned file that allows control on a Mac that is not on the verified list. It names the model and macOS major
@@ -243,9 +256,8 @@ public enum HelperPaths {
 public enum UnverifiedFlag {
     public static func allows(contents: Data?, model: String, osMajor: Int) -> Bool {
         guard let contents, let text = String(data: contents, encoding: .utf8) else { return false }
-        let given = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        // Up to version 0.3.1 the file was empty and counted for every version.
-        return given.isEmpty || given == "\(model) \(osMajor)"
+        // Up to version 0.3.1 the file was empty and counted for every Mac and version. That is no decision about this one.
+        return text.trimmingCharacters(in: .whitespacesAndNewlines) == "\(model) \(osMajor)"
     }
 }
 
@@ -279,5 +291,14 @@ public struct EnergyRequest: Codable, Hashable, Sendable {
     public init(source: PowerSource, mode: EnergyMode) {
         self.source = source
         self.mode = mode
+    }
+}
+
+/// A limit below 80% for macOS's own charge limit. The app sets the others itself, without the helper.
+public struct ChargeLimitRequest: Codable, Hashable, Sendable {
+    public var limit: Int
+
+    public init(limit: Int) {
+        self.limit = limit
     }
 }

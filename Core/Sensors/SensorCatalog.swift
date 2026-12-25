@@ -18,6 +18,10 @@ public enum SensorKind: String, Codable, Hashable, Sendable {
 }
 
 public enum SensorGroup: String, CaseIterable, Codable, Hashable, Sendable {
+    /// Cores of a type nobody has established.
+    case cpu
+    /// The fastest cores from M5 on.
+    case cpuSuper
     case cpuPerformance
     case cpuEfficiency
     case gpu
@@ -29,7 +33,10 @@ public enum SensorGroup: String, CaseIterable, Codable, Hashable, Sendable {
     case other
 
     /// True for the groups that make up "CPU" in summaries and fan control.
-    public var isCPU: Bool { self == .cpuPerformance || self == .cpuEfficiency }
+    public var isCPU: Bool { self == .cpu || isFastCPU || self == .cpuEfficiency }
+
+    /// The cores that get hottest.
+    var isFastCPU: Bool { self == .cpuSuper || self == .cpuPerformance }
 }
 
 /// Stable identity. HID names repeat, so HID sensors use name plus ordinal.
@@ -46,6 +53,14 @@ public struct SensorID: Hashable, Codable, Sendable, CustomStringConvertible {
         SensorID(rawValue: "hid:\(kind.rawValue):\(identity)")
     }
 
+    /// The hottest spot over all CPU clusters, as the SMC works it out itself (`TCMz`, else `TCMb`).
+    ///
+    /// Clusters that sleep take part in it with their placeholder, so while one does, it never reads below exactly 40.0
+    /// (compared with all core keys on Mac16,8). That value means "40 °C or cooler". It is not a temperature to show, but
+    /// it does say that the CPU is being watched. The sampler also sends it, with that value, where the SMC has no such
+    /// key and all the known fast cores are asleep.
+    public static let cpuHottest = SensorID(rawValue: "cpu:hottest")
+
     public var description: String { rawValue }
 }
 
@@ -54,38 +69,40 @@ public struct SensorDescriptor: Hashable, Sendable, Identifiable {
     public let name: String
     public let group: SensorGroup
     public let kind: SensorKind
+    /// False for keys that hold a sensor's reading plus something. They count for the hottest value, not for averages.
+    public let isReading: Bool
 
-    public init(id: SensorID, name: String, group: SensorGroup, kind: SensorKind) {
+    public init(id: SensorID, name: String, group: SensorGroup, kind: SensorKind, isReading: Bool = true) {
         self.id = id
         self.name = name
         self.group = group
         self.kind = kind
+        self.isReading = isReading
     }
 }
 
 public struct SensorReading: Hashable, Sendable {
     public let id: SensorID
     public let value: Double
+    /// See `SensorDescriptor.isReading`.
+    public let isReading: Bool
 
-    public init(id: SensorID, value: Double) {
+    public init(id: SensorID, value: Double, isReading: Bool = true) {
         self.id = id
         self.value = value
+        self.isReading = isReading
     }
 }
 
-/// Classification of sensors by name. Apple publishes none of this.
-///
-/// SMC families were identified on Mac16,8 by read-only load correlation (`tools/probes/thermal_correlation.sh`):
-/// `Tp1`/`Tp2` rise most with CPU load, `Te` rises on E-core load, `Tg` rises most with GPU load. Elsewhere the
-/// families are a best guess, so the raw key stays visible in every name and users can check for themselves.
+/// Classification of sensors by name. Apple publishes none of this. Core and GPU keys differ from chip to chip and come
+/// from `ChipSensors`; the families below are the same on every Mac seen so far. The raw key stays visible in every name,
+/// so users can check for themselves.
 public enum SensorCatalog {
-    public static func group(smcKey key: String) -> SensorGroup {
-        if key.hasPrefix("Tp1") || key.hasPrefix("Tp2") { return .cpuPerformance }
-        if key.hasPrefix("Te0") { return .cpuEfficiency }
-        if key.hasPrefix("Tg0") || key.hasPrefix("Tg1") { return .gpu }
-        if key.hasPrefix("Tp0") || key.hasPrefix("Ts0") { return .soc }
+    public static func group(smcKey key: String, chip: ChipSensors) -> SensorGroup {
+        if let known = chip.keys[key] { return known.group }
+        if key.hasPrefix("Ts0") { return .soc }
         if key.hasPrefix("TB") { return .battery }
-        if key.hasPrefix("Ta") { return .enclosure }
+        if key.hasPrefix("Ta") || key == "TAOL" { return .enclosure }
         return .other
     }
 
@@ -93,19 +110,27 @@ public enum SensorCatalog {
         if name.hasPrefix("NAND") { return .ssd }
         if name.hasPrefix("gas gauge") { return .battery }
         if name.hasPrefix("PMU tdie") { return .soc }
+        // Older chips offer these: one name per cluster, "ACC", with a letter for its type that changed meaning with M5.
+        if name.contains("ACC MTR Temp") { return .cpu }
+        if name.hasPrefix("GPU MTR Temp") { return .gpu }
         return .other
     }
 
-    /// Aggregate keys such as `Tpx0` have unknown meaning and would double count, so only the numbered families and a
-    /// few individually checked keys are offered.
-    public static func isListedTemperatureKey(_ key: String) -> Bool {
+    /// Keys such as `Tpx0` repeat the hottest value of one cluster and would double count, so only the numbered families
+    /// and a few individually checked keys are offered.
+    public static func isListedTemperatureKey(_ key: String, chip: ChipSensors) -> Bool {
         guard key.hasPrefix("T"), key.count == 4 else { return false }
-        return group(smcKey: key) != .other || key.hasPrefix("TH0") || key == "TW0P"
+        return group(smcKey: key, chip: chip) != .other || key.hasPrefix("TH0") || key == "TW0P"
     }
 
     public static func smcName(key: String, group: SensorGroup) -> String {
+        // Named so in the Linux files for the M5. On Mac16,8 it moved by 0.1 °C while the cores went from idle to full
+        // load, but it was never compared with a thermometer.
+        if key == "TAOL" { return "Ambient (estimate) TAOL" }
         let label: String
         switch group {
+        case .cpu: label = "CPU"
+        case .cpuSuper: label = "S-core cluster"
         case .cpuPerformance: label = "P-core cluster"
         case .cpuEfficiency: label = "E-core cluster"
         case .gpu: label = "GPU"
@@ -124,11 +149,11 @@ public enum SensorCatalog {
 
 /// Rejects temperatures that cannot be real, using what is known about where each sensor sits.
 ///
-/// Observed on Mac16,8 with macOS 27.2 (`tools/probes/sensorglitch.swift`, 2026-11-09): while a cluster is powered down,
-/// its die sensors report fixed placeholders instead of a temperature. `Tp1*` and `Tp2*` all read exactly 40.0 at once,
-/// `Tg*` read -4.0, 0.0, 2.2 or 2.4, `Tp0*` cycle through 40.0, -4.0, 0.0, 1.5, 2.2 and 5.2, and `Ta0*` sit at 0.0 or 8.3
-/// for good. At idle this is most of the time. The old range check, 1 to 130 °C, let 1.5 to 8.3 °C and 40.0 through,
-/// which showed up as a minimum of 5 °C and as a CPU stuck at exactly 40°.
+/// Observed on Mac16,8 with macOS 27.2 and 27.3 (`tools/probes/sensorglitch.swift`): while a cluster is powered down, its
+/// die sensors report fixed placeholders instead of a temperature. The keys of a P cluster all read exactly 40.0 or 0.0, or
+/// -4.0 with 1.5, 2.2 or 5.2 on the offset keys, which is -4.0 plus the offset. `Tg*` read -4.0, 0.0, 2.2 or 2.4, and `Ta0*`
+/// sit at 0.0 or 8.3 for good. At idle this is most of the time. The old range check, 1 to 130 °C, let 1.5 to 8.3 °C and
+/// 40.0 through, which showed up as a minimum of 5 °C and as a CPU stuck at exactly 40°.
 public enum SensorPlausibility {
     /// Apple's lowest operating ambient temperature for its Macs is 10 °C, and a powered die or board cannot be colder
     /// than the air around it. A battery can be, for example straight after coming in from the cold.
@@ -141,7 +166,7 @@ public enum SensorPlausibility {
     public static let outlierMargin = 20.0
     /// The median means little in a smaller group.
     public static let minimumGroupForMedian = 4
-    /// The placeholder P-cluster sensors report while powered down. A real die reading lands on exactly this value about
+    /// The placeholder core sensors report while powered down. A real die reading lands on exactly this value about
     /// once in a hundred samples at 40 °C, and losing that one sample costs nothing.
     public static let diePlaceholder = 40.0
     /// Real readings are fine-grained: in 30 s on Mac16,8 no more than 2 die sensors ever shared an exact value. This many
@@ -159,15 +184,22 @@ public enum SensorPlausibility {
         return !(isDie(group) && value == diePlaceholder)
     }
 
+    /// One of the values a powered-down die sensor reports, as opposed to an unreadable or broken one.
+    static func isAsleep(_ value: Double) -> Bool {
+        value == diePlaceholder || (-4..<range(for: .cpu).lowerBound).contains(value)
+    }
+
     public struct Candidate: Sendable {
         public let id: SensorID
         public let group: SensorGroup
         public let value: Double
+        public let isReading: Bool
 
-        public init(id: SensorID, group: SensorGroup, value: Double) {
+        public init(id: SensorID, group: SensorGroup, value: Double, isReading: Bool = true) {
             self.id = id
             self.group = group
             self.value = value
+            self.isReading = isReading
         }
     }
 
@@ -196,15 +228,18 @@ public enum SensorPlausibility {
             let middle = sorted.count / 2
             medians[group] = sorted.count.isMultiple(of: 2) ? (sorted[middle - 1] + sorted[middle]) / 2 : sorted[middle]
         }
+        // The offset alone can pass for a temperature: with its E cluster asleep an M1 Pro shows 0.0 and 13.4. So the
+        // other keys of a site count only while a reading of the same group does.
+        let awake = Set(inRange.filter { $0.isReading && placeholders[$0.group]?.contains($0.value) != true }.map(\.group))
         var accepted: [SensorReading] = []
         accepted.reserveCapacity(inRange.count)
         for candidate in inRange {
-            if placeholders[candidate.group]?.contains(candidate.value) == true {
+            if placeholders[candidate.group]?.contains(candidate.value) == true || !awake.contains(candidate.group) {
                 rejected.append(candidate)
             } else if let median = medians[candidate.group], candidate.value < median - outlierMargin {
                 rejected.append(candidate)
             } else {
-                accepted.append(SensorReading(id: candidate.id, value: candidate.value))
+                accepted.append(SensorReading(id: candidate.id, value: candidate.value, isReading: candidate.isReading))
             }
         }
         return (accepted, rejected)
@@ -213,6 +248,7 @@ public enum SensorPlausibility {
 
 /// Temperature figures the rest of the app cares about, derived from one set of readings.
 public struct TemperatureSummary: Hashable, Sendable {
+    /// Nil while nothing is known beyond "40 °C or cooler", or when this Mac publishes no CPU temperature.
     public let cpuHottest: Double?
     public let cpuAverage: Double?
     /// Nil while every performance core is powered down.
@@ -220,31 +256,45 @@ public struct TemperatureSummary: Hashable, Sendable {
     public let gpu: Double?
     public let ssd: Double?
     public let battery: Double?
+    /// True when `cpuHottest` really speaks for the cores that get hottest, not only for the efficiency cores or the GPU.
+    /// Cores that are powered down count as watched. The helper controls fans only while this holds.
+    public let coversCPU: Bool
 
-    public init(cpuHottest: Double?, cpuAverage: Double?, performanceAverage: Double? = nil, gpu: Double?, ssd: Double?, battery: Double?) {
+    public init(cpuHottest: Double?, cpuAverage: Double?, performanceAverage: Double? = nil, gpu: Double?, ssd: Double?, battery: Double?, coversCPU: Bool? = nil) {
         self.cpuHottest = cpuHottest
         self.cpuAverage = cpuAverage
         self.performanceAverage = performanceAverage
         self.gpu = gpu
         self.ssd = ssd
         self.battery = battery
+        self.coversCPU = coversCPU ?? (cpuHottest != nil)
     }
 
+    /// `coversCPU` rests on two things only: the SMC's own maximum, `SensorID.cpuHottest`, or a live sensor in a group
+    /// that `ChipSensors` hands out for load-tested performance or super cores.
     public static func make(readings: [SensorReading], groupOf: (SensorID) -> SensorGroup?) -> TemperatureSummary {
         var cpuSum = 0.0, cpuCount = 0.0
         var performanceSum = 0.0, performanceCount = 0.0
         var cpuMax: Double?, gpuMax: Double?, ssdMax: Double?, batteryMax: Double?
+        var covers = false
         for reading in readings {
+            if reading.id == .cpuHottest {
+                covers = true
+                if reading.value != SensorPlausibility.diePlaceholder { cpuMax = Swift.max(cpuMax ?? reading.value, reading.value) }
+                continue
+            }
             let group = groupOf(reading.id)
             switch group {
-            case .cpuPerformance, .cpuEfficiency:
+            case .cpu, .cpuSuper, .cpuPerformance, .cpuEfficiency:
+                cpuMax = Swift.max(cpuMax ?? reading.value, reading.value)
+                if group?.isFastCPU == true { covers = true }
+                guard reading.isReading else { continue }
                 if group == .cpuPerformance {
                     performanceSum += reading.value
                     performanceCount += 1
                 }
                 cpuSum += reading.value
                 cpuCount += 1
-                cpuMax = Swift.max(cpuMax ?? reading.value, reading.value)
             case .gpu:
                 gpuMax = Swift.max(gpuMax ?? reading.value, reading.value)
             case .ssd:
@@ -261,22 +311,30 @@ public struct TemperatureSummary: Hashable, Sendable {
             performanceAverage: performanceCount > 0 ? performanceSum / performanceCount : nil,
             gpu: gpuMax,
             ssd: ssdMax,
-            battery: batteryMax
+            battery: batteryMax,
+            coversCPU: covers
         )
     }
 
     /// What a fan curve that follows this sensor goes by. A custom sensor is not part of a summary, so the hottest stands in.
     public func value(for sensor: ControlSensor) -> Double? {
         switch sensor {
-        case .cpuAverage: cpuAverage
+        case .cpuAverage: cpuAverage ?? cpuBound
         // Idle performance cores power down and stop reporting. That means cool, not a lost sensor.
-        case .performanceAverage: performanceAverage ?? cpuAverage
-        case .cpuHottest: cpuHottest
+        case .performanceAverage: performanceAverage ?? cpuAverage ?? cpuBound
+        case .cpuHottest: cpuBound
         case .gpu: gpu
         case .ssd: ssd
         case .battery: battery
-        case .hottest, .custom: hottest
+        case .hottest, .custom: hottest ?? cpuBound
         }
+    }
+
+    /// The hottest CPU value, or the most it can be while the SMC says no more than "40 °C or cooler". Without this, a
+    /// curve on a cool Mac would look as if it had lost its sensor. It never understates, so it also stands in for an
+    /// average where a chip's single sensors are not known.
+    private var cpuBound: Double? {
+        cpuHottest ?? (coversCPU ? SensorPlausibility.diePlaceholder : nil)
     }
 
     /// Hottest of everything known, for the status line and the Temperature module.

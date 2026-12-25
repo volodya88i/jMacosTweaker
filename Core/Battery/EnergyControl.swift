@@ -19,8 +19,11 @@ public enum EnergyControl {
         var state = State()
         var source: PowerSource?
         for line in custom.split(separator: "\n") {
-            if line.hasPrefix("Battery Power") { source = .battery; continue }
-            if line.hasPrefix("AC Power") { source = .adapter; continue }
+            // A header starts at the edge, its settings are indented. With a UPS there is a third block, "UPS Power:".
+            if line.first?.isWhitespace == false {
+                source = line.hasPrefix("Battery Power") ? .battery : line.hasPrefix("AC Power") ? .adapter : nil
+                continue
+            }
             let words = line.split(whereSeparator: \.isWhitespace)
             guard let source, words.count == 2, words[0] == "powermode" || words[0] == "lowpowermode",
                   let mode = Int(words[1]).flatMap(EnergyMode.init) else { continue }

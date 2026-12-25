@@ -5,9 +5,18 @@ public enum SMCByteOrder: Sendable {
     case little
 
     /// Integer byte order by key family. The `B0*` family is little-endian despite its type name on Apple Silicon:
-    /// B0CT 0x4800 reads 72 cycles, which matches `CycleCount`.
+    /// B0CT 0x4800 reads 72 cycles, which matches `CycleCount`. For other Macs, see `ofBattery`.
     public static func forIntegers(key: SMCKey) -> SMCByteOrder {
         (key.rawValue >> 16) == 0x4230 ? .little : .big
+    }
+
+    /// The order of the `B0*` family on this Mac: the one that turns `B0AV` into the voltage the registry has as well.
+    static func ofBattery(voltage bytes: [UInt8], millivolts: Int?) -> SMCByteOrder {
+        guard let millivolts else { return .little }
+        func distance(_ order: SMCByteOrder) -> Double {
+            abs((SMCCodec.decodeNumber(bytes: bytes, type: "ui16", order: order) ?? .infinity) - Double(millivolts))
+        }
+        return distance(.big) < distance(.little) ? .big : .little
     }
 }
 

@@ -26,13 +26,15 @@ public enum CapabilityProbe {
         return list
     }()
 
+    /// `reported` is how many fans the Mac says it has, and `limits` holds those whose speed range could be read. The unlock
+    /// works on all fans at once, so a single fan that cannot be controlled rules out the others as well.
     public static func fans(
-        port: any SMCPort, fanCount: Int, model: String, osMajor: Int, allowUnverified: Bool, verified: Verified = verified
+        port: any SMCPort, keys: KeyWhitelist, reported: Int, limits: [Int: FanLimits], model: String, osMajor: Int, allowUnverified: Bool,
+        verified: Verified = verified
     ) -> Capability {
-        guard fanCount > 0 else { return .unavailable("This Mac has no fans.") }
-        for fan in 0..<fanCount {
-            guard let mode = port.info(FanKeys.mode(fan)), mode.size == 1, mode.hasWriteHint,
-                  let target = port.info(FanKeys.target(fan)), target.hasWriteHint,
+        guard reported > 0 else { return .unavailable("This Mac has no fans.") }
+        for fan in 0..<reported {
+            guard limits[fan] != nil, keys.modes[fan] != nil, let target = port.info(FanKeys.target(fan)), target.hasWriteHint,
                   target.type == "flt " || target.type == "fpe2" else {
                 return .unavailable("Fan keys on this Mac do not match what was expected, so fan control stays off.")
             }

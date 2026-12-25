@@ -19,15 +19,29 @@ final class KeepAwake {
     ]
 
     private(set) var session: Session?
+    /// Why the last request did not work.
+    private(set) var error: String?
+    @ObservationIgnored private let take: (_ type: String, _ name: String) -> IOPMAssertionID?
     @ObservationIgnored private var assertion: IOPMAssertionID = 0
     @ObservationIgnored private var ending: Task<Void, Never>?
+
+    init(take: @escaping (_ type: String, _ name: String) -> IOPMAssertionID? = KeepAwake.assert) {
+        self.take = take
+    }
+
+    private nonisolated static func assert(_ type: String, _ name: String) -> IOPMAssertionID? {
+        var identifier: IOPMAssertionID = 0
+        let result = IOPMAssertionCreateWithName(type as CFString, IOPMAssertionLevel(kIOPMAssertionLevelOn), name as CFString, &identifier)
+        return result == kIOReturnSuccess ? identifier : nil
+    }
 
     func start(for seconds: TimeInterval?, keepsDisplayOn: Bool) {
         stop()
         let type = keepsDisplayOn ? kIOPMAssertionTypePreventUserIdleDisplaySleep : kIOPMAssertionTypePreventUserIdleSystemSleep
-        var identifier: IOPMAssertionID = 0
-        let name = "jMacosTweaker: Keep Awake" as CFString
-        guard IOPMAssertionCreateWithName(type as CFString, IOPMAssertionLevel(kIOPMAssertionLevelOn), name, &identifier) == kIOReturnSuccess else { return }
+        guard let identifier = take(type, "Gliese: Keep Awake") else {
+            error = String(localized: "macOS refused to keep the Mac awake.")
+            return
+        }
         assertion = identifier
         session = Session(until: seconds.map { Date().addingTimeInterval($0) }, keepsDisplayOn: keepsDisplayOn)
         guard let seconds else { return }
@@ -44,6 +58,7 @@ final class KeepAwake {
         if assertion != 0 { IOPMAssertionRelease(assertion) }
         assertion = 0
         if session != nil { session = nil }
+        if error != nil { error = nil }
     }
 
     var status: String {

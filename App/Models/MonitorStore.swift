@@ -103,11 +103,6 @@ final class ThroughputModel {
     }
 }
 
-@MainActor @Observable
-final class ProcessModel {
-    var current: ProcessSnapshot?
-}
-
 /// The parts of the Mac that summaries and charts name.
 enum TemperatureArea: String, CaseIterable, Identifiable, Sendable {
     case cpu, gpu, ssd, battery
@@ -174,14 +169,19 @@ final class SensorsModel {
         curated.first { $0.id == id }?.section ?? descriptors.first { $0.id == id }?.group
     }
 
-    /// True if the lighter summary read covers this sensor, or unknown until sensors have been listed.
+    /// True if the lighter summary read covers this sensor, or unknown until sensors have been listed. That read leaves
+    /// out the offset and hotspot keys of the cores, because the SMC's own maximum already includes them.
     func isInSummary(_ id: SensorID) -> Bool {
         guard let group = group(of: id) else { return false }
+        let members = Set(curated.first { $0.id == id }?.members ?? [id])
+        if group.isCPU, descriptors.contains(where: { members.contains($0.id) && !$0.isReading && $0.id != .cpuHottest }) { return false }
         return group.isCPU || group == .gpu || group == .ssd || group == .battery
     }
 
     func shortLabel(for id: SensorID) -> String? {
         switch group(of: id) {
+        case .cpu: "CPU"
+        case .cpuSuper: "S-CPU"
         case .cpuPerformance: "P-CPU"
         case .cpuEfficiency: "E-CPU"
         case .gpu: "GPU"
@@ -258,7 +258,6 @@ final class MonitorStore {
     let sensors = SensorsModel()
     let network = ThroughputModel()
     let disk = ThroughputModel()
-    let processes = ProcessModel()
 
     let availability: Availability
     let engine: SamplingEngine
@@ -270,6 +269,7 @@ final class MonitorStore {
         let hasFans: Bool
         let fanCount: Int
         let hasBattery: Bool
+        let hasPower: Bool
         let hasSensors: Bool
 
         func isAvailable(_ module: Module) -> Bool {
@@ -278,7 +278,8 @@ final class MonitorStore {
             case .gpu: hasGPU
             case .temperature: hasSensors
             case .fans: hasFans
-            case .battery, .power: hasBattery
+            case .battery: hasBattery
+            case .power: hasPower
             }
         }
     }
@@ -289,6 +290,7 @@ final class MonitorStore {
             hasFans: readers.fans != nil,
             fanCount: readers.fans?.fanCount ?? 0,
             hasBattery: readers.battery != nil,
+            hasPower: readers.battery != nil || readers.power != nil,
             hasSensors: readers.sensors != nil
         )
         // The engine is created with a forwarding closure, because `self` is not ready until all stored properties are.
@@ -309,7 +311,6 @@ final class MonitorStore {
         if let value = batch.livePower { battery.apply(live: value) }
         if let value = batch.network { network.apply(value) }
         if let value = batch.disk { disk.apply(value) }
-        if let value = batch.processes { processes.current = value }
         if let value = batch.descriptors { sensors.replaceCatalog(value) }
         if let value = batch.temperatureSummary {
             #if DEBUG

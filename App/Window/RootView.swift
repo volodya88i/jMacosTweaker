@@ -18,6 +18,7 @@ struct RootView: View {
         } detail: {
             page
                 .frame(minWidth: Tokens.Size.pageMinimum, maxWidth: .infinity, maxHeight: .infinity)
+                .overlay { TitleBarSurface(page: context.surfaces?.page) }
                 .pageSurface()
         }
         // One toolbar for the whole window, attached outside the page switch and never changed by a page. Rebuilding it
@@ -32,6 +33,8 @@ struct RootView: View {
         }
         .environment(\.dataTint, context.dataTint)
         .environment(\.surfaces, context.surfaces)
+        .stillText()
+        .environment(\.travel, context.comesFromBelow ? 1 : -1)
         .sheet(isPresented: Binding(
             get: { context.settings.showsOnboarding },
             set: { if !$0 { context.settings.stored.hasCompletedOnboarding = true } }
@@ -52,7 +55,26 @@ struct RootView: View {
         case .scenarios: ScenariosPage(context: context)
         case .tweaks: TweaksPage(context: context)
         case .widgets: WidgetsPage(context: context)
-        case .settings: SettingsPage(context: context)
+        case .settings: SettingsPage(context: context).modifier(Entrance())
+        }
+    }
+}
+
+/// The title bar in Darker: the page's own color, with a soft lower edge that content slides under.
+/// The system's is a lighter gray, and flashed up each time a page came in.
+private struct TitleBarSurface: View {
+    let page: Color?
+
+    var body: some View {
+        if let page {
+            GeometryReader { geometry in
+                let bar = geometry.safeAreaInsets.top, edge: CGFloat = 12
+                LinearGradient(stops: [.init(color: page, location: 0), .init(color: page, location: bar / (bar + edge)), .init(color: page.opacity(0), location: 1)], startPoint: .top, endPoint: .bottom)
+                    .frame(height: bar + edge)
+                    .offset(y: -bar)
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
         }
     }
 }
@@ -74,8 +96,10 @@ private struct Sidebar: View {
         .safeAreaInset(edge: .bottom) {
             if let release = context.updates.noticeRelease {
                 UpdateNotice(release: release, updates: context.updates)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
+        .motion(Motion.layout, value: context.updates.noticeRelease?.version)
     }
 
     private func rows(_ sections: [WindowSection]) -> some View {
@@ -84,6 +108,7 @@ private struct Sidebar: View {
                 Text(section.title)
             } icon: {
                 SettingsIcon(symbol: section.symbol, color: section.tint)
+                    .modifier(Hop(when: selection == section))
             }
             .tag(section)
         }
@@ -114,10 +139,11 @@ private struct UpdateNotice: View {
     }
 }
 
-/// First run: what works now, what needs the helper, and that the app never asks for a password.
+/// First run: what the app does, and the two choices that decide whether it is of use tomorrow.
 struct OnboardingView: View {
     let context: AppContext
     @Environment(\.dismiss) private var dismiss
+    @State private var opensAtLogin = true
 
     var body: some View {
         VStack(spacing: 18) {
@@ -125,38 +151,58 @@ struct OnboardingView: View {
                 .resizable()
                 .frame(width: 72, height: 72)
                 .accessibilityHidden(true)
-            Text("Welcome to jMacosTweaker")
+            Text("Welcome to Gliese")
                 .font(.title2.weight(.semibold))
             VStack(alignment: .leading, spacing: 14) {
-                feature("chart.xyaxis.line", .blue, String(localized: "Monitoring works right away"),
-                        String(localized: "Temperatures, fans, load and power, with no special access and no network."))
-                feature("fan.fill", .cyan, String(localized: "Fan control needs a small helper"),
-                        String(localized: "It changes hardware settings, so it runs as root. You install and remove it with one click in Settings, and macOS asks for your password in its own window."))
-                feature("wand.and.stars", .pink, String(localized: "Tweaks that can be undone"),
-                        String(localized: "Settings macOS has but does not show, each with a way back to exactly what you had."))
-                feature("menubar.rectangle", .indigo, String(localized: "You choose the menu bar"),
-                        String(localized: "CPU and Memory are on to start with. Everything else is under Menu Bar."))
+                Cascade {
+                    feature("thermometer.variable", .orange, String(localized: "See why your Mac is warm"),
+                            String(localized: "Overview names the app behind it and keeps a history. All of it stays on this Mac."))
+                    if context.store.availability.hasFans || context.store.availability.hasBattery {
+                        feature("fan.fill", .cyan, controlTitle,
+                                String(localized: "This part needs a small helper. You add and remove it with one click, and macOS asks for your password in its own window."))
+                    }
+                    feature("wand.and.stars", .pink, String(localized: "Set macOS up your way"),
+                            String(localized: "Useful settings in one place, many of them hidden. Each one can be undone."))
+                    feature("menubar.rectangle", .indigo, String(localized: "It lives in the menu bar"),
+                            String(localized: "Click an item there for details. Closing the window does not quit the app."))
+                }
             }
             .frame(maxWidth: 380)
+            Toggle(String(localized: "Open at login"), isOn: $opensAtLogin)
+                .toggleStyle(.checkbox)
             HStack {
-                Button(String(localized: "Set Up Helper…")) {
-                    context.settings.stored.hasCompletedOnboarding = true
-                    context.section = .settings
-                    dismiss()
+                if context.control.needsHelperInstall {
+                    Button(context.store.availability.hasFans ? String(localized: "Set Up Fan Control…") : String(localized: "Set Up Charging…")) {
+                        context.section = .settings
+                        finish()
+                        context.control.installHelper()
+                    }
+                    .glassButton()
                 }
-                .glassButton()
                 Spacer()
-                Button(String(localized: "Continue")) {
-                    context.settings.stored.hasCompletedOnboarding = true
-                    dismiss()
-                }
-                .glassProminentButton()
-                .keyboardShortcut(.defaultAction)
+                Button(String(localized: "Get Started")) { finish() }
+                    .glassProminentButton()
+                    .keyboardShortcut(.defaultAction)
             }
             .controlSize(.large)
         }
         .padding(28)
         .frame(width: 460)
+    }
+
+    private var controlTitle: String {
+        switch (context.store.availability.hasFans, context.store.availability.hasBattery) {
+        case (true, true): String(localized: "Quieter fans, longer battery life")
+        case (true, false): String(localized: "Quieter or cooler, as you like")
+        default: String(localized: "Longer battery life")
+        }
+    }
+
+    private func finish() {
+        context.settings.stored.hasCompletedOnboarding = true
+        LoginItem.wanted = opensAtLogin
+        LoginItem.registerIfWanted()
+        dismiss()
     }
 
     private func feature(_ symbol: String, _ color: Color, _ title: String, _ text: String) -> some View {

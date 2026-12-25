@@ -3,6 +3,8 @@ public struct RingBuffer<Element: Sendable>: Sendable {
     private var storage: [Element]
     private var head = 0
     public private(set) var count = 0
+    /// How many were ever added, so a new entry is noticed even when the buffer is full or the value repeats.
+    public private(set) var total = 0
 
     public let capacity: Int
 
@@ -15,6 +17,7 @@ public struct RingBuffer<Element: Sendable>: Sendable {
         storage[head] = element
         head = (head + 1) % capacity
         count = Swift.min(count + 1, capacity)
+        total += 1
     }
 
     /// Calls `body` with each element, oldest first, without creating an array.

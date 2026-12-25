@@ -19,7 +19,7 @@ struct BatteryPage: View {
                             CardHeader(symbol: "bolt.fill", title: String(localized: "Power"), tint: Module.power.tint) {
                                 if let watts = model.flow?.systemWatts { Text("System \(Format.watts(watts))") }
                             }
-                            PowerFlowView(flow: model.flow ?? battery.flow)
+                            PowerFlowView(flow: model.flow ?? battery.flow, percent: battery.percent)
                             AccessoryRows(model: model)
                             Sparkline(history: model.powerHistory, maximum: nil, height: 44)
                         }
@@ -52,7 +52,7 @@ struct BatteryPage: View {
         let healthColor: Color? = battery.health.map { $0 < 0.8 ? .orange : .secondary }
         return [
             .init(title: String(localized: "State"), value: battery.state.title),
-            .init(title: String(localized: "Capacity vs design"), value: battery.health.map(Format.percent) ?? String(localized: "N/A"), color: healthColor),
+            .init(title: String(localized: "Maximum capacity"), value: battery.health.map(Format.percent) ?? String(localized: "N/A"), color: healthColor),
             .init(title: String(localized: "Cycles"), value: battery.cycleCount.map { "\($0)" } ?? String(localized: "N/A")),
             .init(title: String(localized: "Temperature"), value: Format.temperature(battery.temperature, unit: context.unit)),
             .init(title: String(localized: "Voltage"), value: battery.voltage.map { Format.decimal("%.2f V", $0) } ?? String(localized: "N/A")),

@@ -1,6 +1,31 @@
 import AppKit
 import Core
 
+/// Where macOS remembers status items that were Command-dragged. macOS forgets a position when an item is removed, and a
+/// remembered one counts for more than the order in which items are made.
+struct StatusItemPositions {
+    let defaults: UserDefaults
+    private static let orderKey = "menubar.order"
+
+    static func key(_ name: String) -> String { "NSStatusItem Preferred Position jmt.\(name)" }
+
+    /// Runs `remove` and puts the positions of these items back.
+    func keeping(_ names: [String], during remove: () -> Void) {
+        let saved = names.map { (Self.key($0), defaults.object(forKey: Self.key($0))) }
+        remove()
+        for (key, value) in saved where value != nil { defaults.set(value, forKey: key) }
+    }
+
+    /// For several items. An order changed in the app wins over the remembered places.
+    func orderWillBeUsed(_ order: [String]) {
+        let previous = defaults.object(forKey: Self.orderKey) as? [String] ?? []
+        if previous.filter(order.contains) != order.filter(previous.contains) {
+            for name in order { defaults.removeObject(forKey: Self.key(name)) }
+        }
+        defaults.set(order, forKey: Self.orderKey)
+    }
+}
+
 /// Owns the status items. Each enabled module is an independent item with its own demand; a disabled module has no
 /// item and causes no polling. A plain app icon appears whenever nothing else would be visible.
 @MainActor
@@ -21,6 +46,10 @@ final class MenuBarController: NSObject {
 
     private var slots: [String: Slot] = [:]
     private var visible: Set<Module> = []
+    /// When each visible module appeared, and under which rule. A changed rule starts over.
+    private var appeared: [Module: (at: TimeInterval, rule: VisibilityRule)] = [:]
+    private let positions = StatusItemPositions(defaults: .standard)
+    private var fitCheck: Task<Void, Never>?
     private var lastDemands: [SampleDemand] = []
     private var layout: [String] = []
     private var demandSync: Task<Void, Never>?
@@ -38,6 +67,12 @@ final class MenuBarController: NSObject {
         self.onOpen = onOpen
         self.onContextMenu = onContextMenu
         super.init()
+        // macOS 27 draws the menu bar itself, and an item's window no longer says whether it can be seen.
+        if #unavailable(macOS 27) {
+            let center = NotificationCenter.default
+            center.addObserver(self, selector: #selector(occlusionChanged(_:)), name: NSWindow.didChangeOcclusionStateNotification, object: nil)
+            center.addObserver(self, selector: #selector(scheduleFitCheck), name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        }
     }
 
     private var enabledWidgets: [WidgetConfig] {
@@ -70,13 +105,18 @@ final class MenuBarController: NSObject {
 
     private func computeVisibility(_ enabled: [WidgetConfig], _ contents: [Module: WidgetContent]) -> Set<Module> {
         var result = Set<Module>()
+        let now = ProcessInfo.processInfo.systemUptime
         for config in enabled {
             guard let content = contents[config.module] else { continue }
+            let since = appeared[config.module].flatMap { $0.rule == config.visibility ? $0.at : nil }
             if WidgetEvaluator.isVisible(
-                rule: config.visibility, raw: content.rawValue, battery: store.battery.current,
-                wasVisible: visible.contains(config.module)
+                rule: config.visibility, module: config.module, raw: content.rawValue, battery: store.battery.current,
+                wasVisible: visible.contains(config.module), onScreenFor: since.map { now - $0 }
             ) {
                 result.insert(config.module)
+                if since == nil { appeared[config.module] = (now, config.visibility) }
+            } else {
+                appeared[config.module] = nil
             }
         }
         return result
@@ -116,8 +156,11 @@ final class MenuBarController: NSObject {
         guard wanted != layout || slots.isEmpty else { return }
         layout = wanted
 
-        for slot in slots.values { NSStatusBar.system.removeStatusItem(slot.item) }
+        positions.keeping(Module.allCases.map(\.rawValue) + [Self.combinedKey, Self.fallbackKey]) {
+            for slot in slots.values { NSStatusBar.system.removeStatusItem(slot.item) }
+        }
         slots.removeAll()
+        if !settings.stored.combined { positions.orderWillBeUsed(settings.stored.widgets.map(\.module.rawValue)) }
 
         if shown.isEmpty {
             addSlot(key: Self.fallbackKey, module: nil)
@@ -130,9 +173,7 @@ final class MenuBarController: NSObject {
     }
 
     private func addSlot(key: String, module: Module?) {
-        // A stored position would override our order, so it is cleared first.
         let autosaveName = "jmt.\(key)"
-        UserDefaults.standard.removeObject(forKey: "NSStatusItem Preferred Position \(autosaveName)")
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.autosaveName = autosaveName
         let slot = Slot(item: item)
@@ -144,13 +185,13 @@ final class MenuBarController: NSObject {
         button.identifier = NSUserInterfaceItemIdentifier(key)
         if key == Self.fallbackKey {
             item.length = NSStatusItem.squareLength
-            button.image = NSImage(systemSymbolName: "gauge.with.dots.needle.33percent", accessibilityDescription: "jMacosTweaker")
+            button.image = NSImage(systemSymbolName: "gauge.with.dots.needle.33percent", accessibilityDescription: "Gliese")
             return
         }
         slot.view.frame = button.bounds
         slot.view.autoresizingMask = [.width, .height]
         button.addSubview(slot.view)
-        button.setAccessibilityLabel(module?.title ?? "jMacosTweaker")
+        button.setAccessibilityLabel(module?.title ?? "Gliese")
     }
 
     private func entry(_ config: WidgetConfig, _ contents: [Module: WidgetContent]) -> WidgetView.Entry {
@@ -168,11 +209,12 @@ final class MenuBarController: NSObject {
         let shown = enabled.filter { visible.contains($0.module) }
         if settings.stored.combined, let slot = slots[Self.combinedKey] {
             apply(shown.map { entry($0, contents) }, to: slot, accent: accent)
+            slot.item.button?.setAccessibilityValue(Self.accessibilityValue(slot.view.entries))
         }
         for config in shown {
             if let slot = slots[config.module.rawValue] {
                 apply([entry(config, contents)], to: slot, accent: accent)
-                slot.item.button?.setAccessibilityValue(slot.view.entries.first?.content.value)
+                slot.item.button?.setAccessibilityValue(Self.accessibilityValue(slot.view.entries))
             }
         }
     }
@@ -185,19 +227,39 @@ final class MenuBarController: NSObject {
         if slot.item.length != width { slot.item.length = width }
     }
 
-    /// macOS gives no callback when items do not fit, but their windows report as occluded.
-    private func scheduleFitCheck() {
-        Task { [weak self] in
+    static func accessibilityValue(_ entries: [WidgetView.Entry]) -> String {
+        guard entries.count > 1 else { return entries.first?.content.value ?? "" }
+        return entries.map { "\($0.content.module.title) \($0.content.value)" }.joined(separator: ", ")
+    }
+
+    /// The modules of items macOS reports as covered. All of several at once means a hidden menu bar, as in full screen.
+    static func unfit(_ items: [(modules: [Module], visible: Bool)]) -> [Module] {
+        if items.count > 1, items.allSatisfy({ !$0.visible }) { return [] }
+        let hidden = items.filter { !$0.visible }.flatMap(\.modules)
+        return Module.allCases.filter(hidden.contains)
+    }
+
+    @objc private func occlusionChanged(_ notification: Notification) {
+        guard slots.values.contains(where: { $0.item.button?.window === notification.object as? NSWindow }) else { return }
+        scheduleFitCheck()
+    }
+
+    /// Items that do not fit report their windows as occluded. Looked at a moment later, once they have settled.
+    @objc private func scheduleFitCheck() {
+        if #available(macOS 27, *) { return }
+        fitCheck?.cancel()
+        fitCheck = Task { [weak self] in
             try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled else { return }
             self?.checkFit()
         }
     }
 
     private func checkFit() {
-        onFitChanged?(Module.allCases.filter { module in
-            guard let window = slots[module.rawValue]?.item.button?.window else { return false }
-            return !window.occlusionState.contains(.visible)
-        })
+        onFitChanged?(Self.unfit(slots.compactMap { key, slot in
+            guard key != Self.fallbackKey, let window = slot.item.button?.window else { return nil }
+            return (slot.view.entries.map(\.content.module), window.occlusionState.contains(.visible))
+        }))
     }
 
     @objc private func clicked(_ sender: NSStatusBarButton) {

@@ -23,7 +23,7 @@ let initSel = NSSelectorFromString("initWithClientName:")
 guard class_respondsToSelector(cls, initSel) else { print("no initWithClientName:"); exit(0) }
 typealias InitFn = @convention(c) (AnyObject, Selector, NSString) -> AnyObject
 let initFn = unsafeBitCast(class_getMethodImplementation(cls, initSel), to: InitFn.self)
-let client = initFn(alloc(cls, allocSel), initSel, "jMacosTweakerProbe")
+let client = initFn(alloc(cls, allocSel), initSel, "GlieseProbe")
 let getSel = NSSelectorFromString("getMCLLimitWithError:")
 guard class_respondsToSelector(cls, getSel) else { print("no getter"); exit(0) }
 let encoding = String(cString: method_getTypeEncoding(class_getInstanceMethod(cls, getSel)!)!)

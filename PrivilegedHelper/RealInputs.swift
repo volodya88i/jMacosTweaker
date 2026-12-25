@@ -5,14 +5,16 @@ import Shared
 
 final class RealInputs: ControlInputs, @unchecked Sendable {
     let fanLimits: [Int: FanLimits]
+    let reportedFans: Int
     private let sensors: SensorSampler
     private let batteryReader: BatteryReader?
     private var groups: [SensorID: SensorGroup]?
     private var groupsRevision = -1
 
     init(smc: any SMCReading) {
-        let fans = FanReader(smc: smc).sample()
-        fanLimits = Dictionary(uniqueKeysWithValues: fans.map { ($0.index, FanLimits(minimum: $0.minimumRPM, maximum: $0.maximumRPM)) })
+        let fans = FanReader(smc: smc)
+        reportedFans = fans.reportedCount
+        fanLimits = Dictionary(uniqueKeysWithValues: fans.limits.map { ($0.index, FanLimits(minimum: $0.minimum, maximum: $0.maximum)) })
         sensors = SensorSampler(smc: smc, hid: HIDSensorClient())
         batteryReader = BatteryReader(smc: smc)
     }
@@ -39,6 +41,8 @@ final class RealInputs: ControlInputs, @unchecked Sendable {
         let groups = sensorGroups()
         return TemperatureSummary.make(readings: readings) { groups[$0] }
     }
+
+    func group(of sensor: SensorID) -> SensorGroup? { sensorGroups()[sensor] }
 
     func battery() -> ChargeInputs {
         let snapshot = batteryReader?.sample()

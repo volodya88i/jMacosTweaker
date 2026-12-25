@@ -1,4 +1,4 @@
-name: jMacosTweaker
+name: Gliese
 options:
   bundleIdPrefix: com.jmacostweaker
   deploymentTarget:
@@ -25,8 +25,8 @@ settings:
     ENABLE_PREVIEWS: NO
     GCC_TREAT_WARNINGS_AS_ERRORS: YES
     SWIFT_TREAT_WARNINGS_AS_ERRORS: YES
-    MARKETING_VERSION: "0.3.4"
-    CURRENT_PROJECT_VERSION: "20"
+    MARKETING_VERSION: "0.4.0"
+    CURRENT_PROJECT_VERSION: "23"
     SWIFT_EMIT_LOC_STRINGS: YES
     LOCALIZATION_PREFERS_STRING_CATALOGS: YES
 targets:
@@ -71,11 +71,11 @@ targets:
         buildPhase: resources
     settings:
       base:
-        PRODUCT_NAME: jMacosTweaker
+        PRODUCT_NAME: Gliese
         PRODUCT_BUNDLE_IDENTIFIER: com.jmacostweaker.app
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_LSUIElement: YES
-        INFOPLIST_KEY_CFBundleDisplayName: jMacosTweaker
+        INFOPLIST_KEY_CFBundleDisplayName: Gliese
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.utilities
         INFOPLIST_KEY_NSHumanReadableCopyright: "MIT with Commons Clause"
         ENABLE_APP_SANDBOX: NO
@@ -112,8 +112,24 @@ targets:
       - target: Shared
       - target: Core
       - target: HelperCore
+  # The app's own sources without its entry point, so settings, models and controllers can be tested without launching it.
+  AppTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Tests/AppTests
+      - path: App
+        excludes: [Application/main.swift, Resources]
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        ENABLE_HARDENED_RUNTIME: NO
+        SWIFT_EMIT_LOC_STRINGS: NO
+    dependencies:
+      - target: Shared
+      - target: Core
 schemes:
-  jMacosTweaker:
+  Gliese:
     build:
       targets:
         App: all
@@ -122,4 +138,4 @@ schemes:
       config: Debug
     test:
       config: Debug
-      targets: [CoreTests, HelperTests]
+      targets: [CoreTests, HelperTests, AppTests]

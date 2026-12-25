@@ -56,6 +56,8 @@ enum WindowSection: String, CaseIterable, Identifiable {
     static let monitoring: [WindowSection] = [.dashboard, .sensors, .performance, .battery]
     static let control: [WindowSection] = [.fans, .scenarios, .tweaks]
     static let app: [WindowSection] = [.widgets, .settings]
+    /// As the sidebar lists them.
+    static let inOrder = monitoring + control + app
 }
 
 /// What views need from the app. Holds references only, so it never causes redraws itself.
@@ -68,14 +70,22 @@ final class AppContext {
     let updates: UpdateChecker
     let tweaks: TweaksModel
     let scenarios: ScenarioModel
-    var section = WindowSection.dashboard
+    let insight: InsightModel
+    var section = WindowSection.dashboard {
+        didSet {
+            guard section != oldValue, let new = WindowSection.inOrder.firstIndex(of: section), let old = WindowSection.inOrder.firstIndex(of: oldValue) else { return }
+            comesFromBelow = new > old
+        }
+    }
+    /// A page further down in the sidebar comes in from below, one further up from above.
+    @ObservationIgnored private(set) var comesFromBelow = true
     var sidebar: SidebarState
     var modulesHiddenByMenuBar: [Module] = []
     @ObservationIgnored var openWindow: (WindowSection) -> Void = { _ in }
     @ObservationIgnored var toggleSidebar: () -> Void = {}
     @ObservationIgnored var closePanel: () -> Void = {}
 
-    init(settings: AppSettings, store: MonitorStore, control: ControlModel, updates: UpdateChecker, tweaks: TweaksModel, scenarios: ScenarioModel) {
+    init(settings: AppSettings, store: MonitorStore, control: ControlModel, updates: UpdateChecker, tweaks: TweaksModel, scenarios: ScenarioModel, insight: InsightModel) {
         self.settings = settings
         sidebar = SidebarState(isHiddenByUser: settings.hidesSidebar)
         self.store = store
@@ -83,11 +93,12 @@ final class AppContext {
         self.updates = updates
         self.tweaks = tweaks
         self.scenarios = scenarios
+        self.insight = insight
     }
 
     var engine: SamplingEngine { store.engine }
     var unit: TemperatureUnit { settings.stored.temperatureUnit }
-    var surfaces: Surfaces? { settings.stored.appearance.surfaces }
+    var surfaces: Surfaces? { settings.stored.appearance == .darker ? .darker : nil }
     var dataTint: Color { Tokens.accent(settings.stored.accent) }
 
     /// What the app is doing right now, for the status line.

@@ -12,7 +12,9 @@ public struct CPUCoreLoad: Hashable, Sendable {
     }
 }
 
-public enum CPUCoreKind: String, Hashable, Sendable {
+/// Apple's own names. From M5 on, the fastest cores are super cores, and some chips have all three.
+public enum CPUCoreKind: String, Hashable, Sendable, CaseIterable {
+    case superCore
     case performance
     case efficiency
     case unknown
@@ -94,14 +96,12 @@ public struct GPUSnapshot: Hashable, Sendable {
 }
 
 public struct FrequencySnapshot: Hashable, Sendable {
-    /// Residency-weighted average frequency in MHz, nil when it could not be derived.
-    public let performanceMHz: Double?
-    public let efficiencyMHz: Double?
+    /// Residency-weighted average frequency in MHz. A core type is missing when it could not be derived.
+    public let coreMHz: [CPUCoreKind: Double]
     public let gpuMHz: Double?
 
-    public init(performanceMHz: Double?, efficiencyMHz: Double?, gpuMHz: Double?) {
-        self.performanceMHz = performanceMHz
-        self.efficiencyMHz = efficiencyMHz
+    public init(coreMHz: [CPUCoreKind: Double], gpuMHz: Double?) {
+        self.coreMHz = coreMHz
         self.gpuMHz = gpuMHz
     }
 }

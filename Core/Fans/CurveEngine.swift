@@ -105,6 +105,31 @@ public struct SpikeFilter: Sendable {
     }
 }
 
+/// The temperature the macOS floor goes by: the middle value of the last 15 s, so neither a short spike nor a short dip moves
+/// it. The length is fixed. Tied to the owner's Response setting, a hot Mac with a one-second dip now and then never got the
+/// floor at all.
+public struct FloorFilter: Sendable {
+    public static let window: TimeInterval = 15
+    /// Falls only once the temperature is this far below where it settled, so small wobbles are not heard.
+    public static let fallingBand = 2.0
+    private var samples: [(time: TimeInterval, value: Double)] = []
+    private var settled: Double?
+
+    public init() {}
+
+    /// Nil for a missing sample, which changes nothing. Nil as a result only before the first reading.
+    public mutating func add(_ value: Double?, now: TimeInterval) -> Double? {
+        guard let value else { return settled }
+        samples.removeAll { $0.time <= now - Self.window || $0.time > now }
+        samples.append((now, value))
+        let sorted = samples.map(\.value).sorted()
+        let middle = sorted[sorted.count / 2]
+        if let last = settled, middle <= last, middle >= last - Self.fallingBand { return last }
+        settled = middle
+        return middle
+    }
+}
+
 /// Turns a stream of temperatures into a calm stream of RPM targets: no hunting, no pointless writes.
 public struct FanRamp: Sendable {
     public struct Tuning: Sendable {
@@ -133,6 +158,14 @@ public struct FanRamp: Sendable {
 
     public init(tuning: Tuning = Tuning()) {
         self.tuning = tuning
+    }
+
+    /// Carries on from the speed the fan has now, so a change of settings never jumps past the ramp.
+    public init(tuning: Tuning, from rpm: Double, now: TimeInterval) {
+        self.tuning = tuning
+        current = rpm
+        lastWritten = rpm
+        lastTime = now
     }
 
     /// Returns a new RPM to write, or nil when nothing should be written.
@@ -214,10 +247,31 @@ public struct NamedPreset: Codable, Hashable, Sendable {
         self.curve = curve
         self.sensor = sensor
     }
+
+    /// Curves are found by name, so two of the same name would be deleted and shown together. Later ones get a number that
+    /// no other curve has, because scenarios know curves by name too.
+    public static func withUniqueNames(_ presets: [NamedPreset], besides taken: Set<String> = []) -> [NamedPreset] {
+        let given = Set(presets.map(\.name))
+        var taken = taken
+        return presets.map { preset in
+            var result = preset
+            var number = 2
+            while taken.contains(result.name) || (result.name != preset.name && given.contains(result.name)) {
+                result.name = "\(preset.name) \(number)"
+                number += 1
+            }
+            taken.insert(result.name)
+            return result
+        }
+    }
 }
 
 public enum PresetFile {
     public static let currentSchema = 2
+    /// Files come from anywhere. These are far above what anyone saves by hand.
+    public static let maxPresets = 50
+    public static let maxPoints = 64
+    public static let maxNameLength = 100
 
     public enum LoadError: Error, Equatable {
         case malformed
@@ -258,8 +312,15 @@ public enum PresetFile {
             return .failure(.malformed)
         }
         for preset in presets {
-            if case .failure = CurveMath.validate(preset.curve) { return .failure(.invalidCurve(preset.name)) }
+            guard case .success = CurveMath.validate(preset.curve), preset.curve.points.count <= maxPoints else {
+                return .failure(.invalidCurve(String(preset.name.prefix(maxNameLength))))
+            }
         }
-        return .success(presets)
+        let named = presets.compactMap { preset -> NamedPreset? in
+            var result = preset
+            result.name = String(preset.name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(maxNameLength))
+            return result.name.isEmpty ? nil : result
+        }
+        return .success(NamedPreset.withUniqueNames(Array(named.prefix(maxPresets))))
     }
 }

@@ -136,26 +136,59 @@ public enum TweakEngine {
         return tweak.isSwitch ? .option(0) : .custom
     }
 
-    /// Returns false if any key did not take the new value.
+    /// Notes what every key holds now, before `option` is written. Nothing to note if they all hold the wanted values
+    /// already, or if a switch is turned off, which puts the record back instead. False if the change is not allowed.
+    @discardableResult
+    public static func record(
+        _ option: Int, of tweak: Tweak, in store: any PreferenceStoring, originals: inout [PreferenceKey: TweakOriginal]
+    ) -> Bool {
+        guard tweak.options.indices.contains(option), !tweak.keys.contains(where: store.isManaged) else { return false }
+        if option == 0, tweak.isSwitch { return true }
+        let current = tweak.keys.map(store.value)
+        let holdsWanted = zip(tweak.options[option].values, current).allSatisfy { wanted, stored in
+            wanted.map { $0.means(stored) } ?? (stored == nil)
+        }
+        guard !holdsWanted else { return true }
+        for (key, value) in zip(tweak.keys, current) where originals[key] == nil {
+            originals[key] = TweakOriginal(value: value)
+        }
+        return true
+    }
+
+    /// Returns false if any key did not take the new value. Turning a switch off is the same as undoing it; the default
+    /// of a list is a choice like any other, which deletes the keys.
     @discardableResult
     public static func apply(
         _ option: Int, of tweak: Tweak, in store: any PreferenceStoring, originals: inout [PreferenceKey: TweakOriginal]
     ) -> Bool {
-        guard tweak.options.indices.contains(option), !tweak.keys.contains(where: store.isManaged) else { return false }
+        if option == 0, tweak.isSwitch { return undo(tweak, in: store, originals: &originals) }
+        guard record(option, of: tweak, in: store, originals: &originals) else { return false }
         var succeeded = true
-        for (index, key) in tweak.keys.enumerated() {
-            let current = store.value(key)
-            if option == 0 {
-                let wanted = originals.removeValue(forKey: key)?.value
-                if current != wanted { succeeded = store.set(key, to: wanted) && succeeded }
-                continue
+        for (key, wanted) in zip(tweak.keys, tweak.options[option].values) where store.value(key) != wanted {
+            succeeded = store.set(key, to: wanted) && succeeded
+        }
+        // Back where it started, or never moved: there is nothing left to undo.
+        if tweak.keys.allSatisfy({ key in originals[key].map { $0.value == store.value(key) } ?? true }) {
+            for key in tweak.keys { originals[key] = nil }
+        }
+        return succeeded
+    }
+
+    /// Puts back exactly what was recorded. A key without a record is deleted. A record stays until its write succeeded,
+    /// so that a refused undo can be tried again.
+    @discardableResult
+    public static func undo(
+        _ tweak: Tweak, in store: any PreferenceStoring, originals: inout [PreferenceKey: TweakOriginal]
+    ) -> Bool {
+        guard !tweak.keys.contains(where: store.isManaged) else { return false }
+        var succeeded = true
+        for key in tweak.keys {
+            let wanted = originals[key]?.value
+            if store.value(key) == wanted || store.set(key, to: wanted) {
+                originals[key] = nil
+            } else {
+                succeeded = false
             }
-            // A value that one of the options would write is ours already, or was set by hand to the same thing.
-            // Going back from it means the default, so it is not recorded as an original.
-            let known = tweak.options.dropFirst().contains { $0.values[index]?.means(current) ?? false }
-            if originals[key] == nil, !known { originals[key] = TweakOriginal(value: current) }
-            let wanted = tweak.options[option].values[index]
-            if current != wanted { succeeded = store.set(key, to: wanted) && succeeded }
         }
         return succeeded
     }

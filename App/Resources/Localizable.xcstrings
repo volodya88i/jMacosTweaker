@@ -184,7 +184,7 @@
     "Control needs the privileged helper. Monitoring works without it." : {
 
     },
-    "Controlled by jMacosTweaker" : {
+    "Controlled by Gliese" : {
 
     },
     "Controlled by the system" : {
@@ -403,7 +403,7 @@
     "On battery" : {
 
     },
-    "Open jMacosTweaker" : {
+    "Open Gliese" : {
 
     },
     "Open the copy in /Applications to use control." : {
@@ -463,7 +463,7 @@
     "Quit" : {
 
     },
-    "Quit jMacosTweaker" : {
+    "Quit Gliese" : {
 
     },
     "RAM" : {
@@ -675,7 +675,7 @@
     "Warning color at" : {
 
     },
-    "Welcome to jMacosTweaker" : {
+    "Welcome to Gliese" : {
 
     },
     "While charging" : {
@@ -687,7 +687,7 @@
     "Wired" : {
 
     },
-    "jMacosTweaker" : {
+    "Gliese" : {
 
     },
     "macOS did not accept this limit. You can change it in System Settings, under Battery." : {

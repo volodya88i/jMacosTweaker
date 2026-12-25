@@ -1,6 +1,6 @@
 # Third-party notices
 
-jMacosTweaker contains no third-party source code and links no third-party libraries. It uses only Apple system
+Gliese contains no third-party source code and links no third-party libraries. It uses only Apple system
 frameworks. XcodeGen is a build-time tool and is not part of the app.
 
 Stats, Macs Fan Control and AlDente informed which features to offer. No code was copied from them. SMC keys, IOKit

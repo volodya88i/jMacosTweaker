@@ -1,5 +1,75 @@
 # Changelog
 
+## 0.4.0 - 2026-12-25
+
+**jMacosTweaker is now called Gliese.** It is the same app. The installer replaces the old copy in Applications, and settings,
+history, curves and scenarios stay. Turn "Open at login" on again if Gliese does not open by itself after a restart. The page
+on GitHub and the folders the app uses keep the old name.
+
+New
+- **Why is my Mac hot?** Overview and every menu bar popover now begin with an answer in plain words, such as "Warm because of
+  Xcode", with its watts, for how long, and what you can do about it. It also knows charging, the fan mode you chose, and
+  work of macOS itself such as indexing files.
+- **History.** Temperature, fans and the app that used the most power, minute by minute for up to 30 days, with sleep,
+  scenarios and overheat protection marked. Point at the chart to see what happened. "Used the Most Energy" adds up watt-hours
+  per app. It stays on your Mac, and Settings has how long to keep it, Off and Delete.
+- **Apps instead of processes.** Performance has one table with CPU, GPU, memory and power per app, all of its helpers counted
+  in. Click a column to sort by it, right-click an app to quit it. The popovers show the largest users of what they are about.
+- **Charge limits from 50%** on macOS 27, with the helper. macOS itself holds the limit, as it does at 80%. Needs trying out on
+  more Macs. The battery drains to a lower limit first, and macOS still charges to 100% about every three weeks.
+- **Free disk space** in the Disk popover and on Performance, and a Power popover of its own.
+- **More Macs.** CPU and GPU sensors are known per chip, from M1 to M6, with super cores by name. Desktop Macs show their power
+  use. Only an M4 Pro could be tested; a Mac the app does not know says what is missing.
+
+Look and movement
+- **The app moves.** Pages come in card by card, from below or above depending on where you were. Graphs glide to each new
+  reading, digits roll, bars fill up, the outline of the fan mode slides to the one you choose, and one curve bends into the
+  next. A fan icon turns as fast as its fan, and arrows show which way power flows and how much. Nothing waits for an
+  animation, none of it runs while only the menu bar items show, and Reduce Motion in System Settings turns it all off.
+- Overview starts with the fans and ends with the history and "Used the Most Energy". The menu bar popover ends with "Using the
+  most power".
+- The OLED appearance is gone. Darker stays, beside System, Light and Dark, and replaces it for anyone who had chosen it.
+- The title bar no longer flashes gray when Sensors opens, and the temperature chart no longer opens with a blue frame.
+
+Fans and charging
+- "Never weaker than macOS" now holds with every Response setting. A hot Mac with short dips in temperature could stay at
+  minimum speed before.
+- Fans are only controlled while the fastest CPU cores can be read. With one fan on Auto and another controlled, the one on
+  Auto speeds up with heat like the rest.
+- The CPU temperature follows every performance core. On M4 Pro one of the two groups was left out before. Averages use real
+  readings only, so they read several degrees lower: look at a curve that follows an average once more.
+- Overheat protection lets go when what set it off has cooled down, and one stray reading no longer sends fans to the top. M4
+  Max has limits of its own, not tested on one yet.
+- Changing Response, sensor or curve no longer stops or jolts the fans, and "Fast" really is faster.
+- The curve editor works with the keyboard and VoiceOver.
+- If the hardware refuses control, the helper tries again after 1, 5 and 15 minutes. A fan that stands still although it should
+  turn goes back to macOS. Sleep and quitting wait for a hand-back that is still on its way, and a helper that hangs is
+  restarted, which gives the fans back.
+- TG Pro, Vorssaint, batt, BatFi, Battery Toolkit and battery are recognized as tools that control the same hardware. Stats,
+  iStat Menus and Sensei get a notice. A fan another program holds is left alone.
+- A pause of charging that has no effect ends and says so. With several users logged in, only the one at the screen can
+  change fans, charging or energy mode.
+- What you choose while the helper does not answer is sent later instead of being lost.
+
+Tweaks, scenarios and settings
+- Undoing a tweak gives back exactly what was there before, also when you had set the value yourself.
+- Scenarios start for menu bar apps too, and an energy mode that failed is tried again.
+- Alerts and the fan switch by power source keep working while the display is off. "Charge limit reached" comes once each time.
+- Importing settings checks the file, asks first, says what is replaced and can be undone for 30 days.
+- "Efficiency cores only" covers processes that run from system frameworks, such as Safari's web pages.
+- Touch ID for sudo: you paste one command into Terminal, which the Tweaks page copies for you.
+- Opening a second copy of the app brings the running one forward.
+- Many small repairs in the menu bar items, their order, the popover and VoiceOver.
+
+Installing
+- Nothing from the app's environment or your own folders is used as root any more, and only the build that asked for it can be
+  installed, also from Terminal and from the disk image.
+- An update that fails puts the previous version back. Remove Helper stops if fans and charging are not confirmed to be back to
+  normal, and offers Remove Anyway.
+- The uninstaller is also in /Library/Application Support/jMacosTweaker/, so it still works after the app went to the Trash.
+- Releases come with a SHA-256 file, and Install.txt starts with how to check the download.
+- Test installs from version 0.3.1 or earlier have to be allowed again.
+
 ## 0.3.4 - 2026-12-23
 
 - **Quieter title bar buttons.** The sidebar button is round and as large as the one for restoring defaults; it was small and

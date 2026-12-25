@@ -23,6 +23,12 @@ guard geteuid() == 0 else {
 // Files this process creates are for root alone from the first byte, not only after a later chmod.
 umask(0o077)
 
+// `uninstall_helper.sh` runs this once the daemon has ended. A limit below 80% stays through restarts, so ending alone must
+// not undo it, and without the helper nothing could.
+if CommandLine.arguments.dropFirst() == [HelperPaths.undoChargeLimitOption] {
+    exit(SystemChargeLimit.undo() ? 0 : EXIT_FAILURE)
+}
+
 guard let port = try? RawSMCPort() else {
     // No SMC, for example in a VM. Nothing here can be controlled, and launchd must not restart it in a loop.
     logger.error("AppleSMC is not available. Exiting.")
@@ -40,16 +46,25 @@ let allowUnverified = UnverifiedFlag.allows(
 
 port.logsWrites = allowUnverified
 
-let fanCapability = CapabilityProbe.fans(port: port, fanCount: inputs.fanLimits.count, model: model, osMajor: osMajor, allowUnverified: allowUnverified)
+let keys = KeyWhitelist(port: port, fans: inputs.fanLimits.keys)
+port.allowedKeys = keys
+
+let fanCapability = CapabilityProbe.fans(
+    port: port, keys: keys, reported: inputs.reportedFans, limits: inputs.fanLimits, model: model, osMajor: osMajor,
+    allowUnverified: allowUnverified
+)
 let chargeCapability = CapabilityProbe.charge(port: port, hasBattery: inputs.hasBattery, model: model, osMajor: osMajor, allowUnverified: allowUnverified)
 
 let core = ControlCore(
     inputs: inputs,
     port: port,
+    keys: keys,
     journalStore: FileStore(path: HelperPaths.journalFile),
     chargeStore: FileStore(path: HelperPaths.chargeFile),
     fanCapability: fanCapability,
-    chargeCapability: chargeCapability
+    chargeCapability: chargeCapability,
+    chip: .thisMac,
+    blockingTool: { ConflictDetector.blocker(in: ConflictDetector.detect(), area: $0) }
 )
 
 let pin = FileManager.default.contents(atPath: HelperPaths.pinFile).flatMap { try? JSONDecoder().decode(PinnedClient.self, from: $0) }

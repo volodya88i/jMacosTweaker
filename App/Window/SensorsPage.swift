@@ -54,12 +54,18 @@ struct SensorsPage: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            controls
-            Divider()
-            list
-        }
-        .sampling(showAll ? [.temperatureFull, .electrical, .fans] : [.temperatureFull, .fans], every: 2, engine: context.engine)
+        // The list reaches up behind the title bar, as on every other page, and the controls are laid over it. Above a list
+        // that starts lower down macOS paints the title bar gray, which flashed on a black page.
+        list
+            .safeAreaInset(edge: .top, spacing: 0) {
+                VStack(spacing: 0) {
+                    controls
+                    Divider()
+                }
+                .background { Color.clear.modifier(PageFill()).ignoresSafeArea() }
+            }
+            .modifier(Entrance())
+            .sampling(showAll ? [.temperatureFull, .electrical, .fans] : [.temperatureFull, .fans], every: 2, engine: context.engine)
     }
 
     /// In the page rather than the toolbar, so switching to this page does not rebuild the window's toolbar.
@@ -108,7 +114,9 @@ struct SensorsPage: View {
             .padding(.bottom, Tokens.Size.pagePadding)
         }
         .overlay {
-            if model.descriptors.isEmpty {
+            if model.descriptors.isEmpty, model.summary != nil {
+                ContentUnavailableView(model.gaps.first ?? "", systemImage: "thermometer.medium")
+            } else if model.descriptors.isEmpty {
                 ContentUnavailableView(String(localized: "Reading sensors…"), systemImage: "thermometer.medium")
             } else if isListEmpty {
                 ContentUnavailableView.search(text: query)

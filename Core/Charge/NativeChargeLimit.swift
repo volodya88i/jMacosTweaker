@@ -37,6 +37,7 @@ public final class NativeChargeLimitClient: NativeChargeLimitControlling, @unche
     private typealias AvailableFn = @convention(c) (AnyObject, Selector, UnsafeMutablePointer<NSError?>) -> AnyObject?
     private typealias EnabledFn = @convention(c) (AnyObject, Selector, UnsafeMutablePointer<NSError?>) -> UInt
     private typealias GetFn = @convention(c) (AnyObject, Selector, UnsafeMutablePointer<NSError?>) -> UInt8
+    private typealias SwitchFn = @convention(c) (AnyObject, Selector, UnsafeMutablePointer<NSError?>) -> Bool
     private typealias SetFn = @convention(c) (AnyObject, Selector, UInt8, UnsafeMutablePointer<NSError?>) -> Bool
 
     private static let signatures = [
@@ -44,7 +45,8 @@ public final class NativeChargeLimitClient: NativeChargeLimitControlling, @unche
         "availableChargeLimitsWithError:": "@24@0:8^@16",
         "isMCLCurrentlyEnabled:": "Q24@0:8^@16",
         "getMCLLimitWithError:": "C24@0:8^@16",
-        "setMCLLimit:error:": "B28@0:8C16^@20"
+        "setMCLLimit:error:": "B28@0:8C16^@20",
+        "disableMCL:": "B24@0:8^@16"
     ]
 
     private let client: AnyObject
@@ -77,11 +79,17 @@ public final class NativeChargeLimitClient: NativeChargeLimitControlling, @unche
         return values.map(\.intValue).filter { (1...100).contains($0) }.sorted()
     }
 
-    public func currentLimit() -> Int? {
+    /// 0 off, 1 on, 2 on but charging to 100% once. Nil if macOS did not answer.
+    public func state() -> Int? {
         var error: NSError?
-        let enabledSelector = NSSelectorFromString("isMCLCurrentlyEnabled:")
-        let enabled = unsafeBitCast(class_getMethodImplementation(cls, enabledSelector), to: EnabledFn.self)(client, enabledSelector, &error)
-        guard error == nil, enabled != 0 else { return nil }
+        let selector = NSSelectorFromString("isMCLCurrentlyEnabled:")
+        let state = unsafeBitCast(class_getMethodImplementation(cls, selector), to: EnabledFn.self)(client, selector, &error)
+        return error == nil ? Int(exactly: state) : nil
+    }
+
+    public func currentLimit() -> Int? {
+        guard let state = state(), state != 0 else { return nil }
+        var error: NSError?
         let selector = NSSelectorFromString("getMCLLimitWithError:")
         let limit = unsafeBitCast(class_getMethodImplementation(cls, selector), to: GetFn.self)(client, selector, &error)
         guard error == nil, (1...100).contains(limit) else { return nil }
@@ -93,6 +101,13 @@ public final class NativeChargeLimitClient: NativeChargeLimitControlling, @unche
         let selector = NSSelectorFromString("setMCLLimit:error:")
         var error: NSError?
         let accepted = unsafeBitCast(class_getMethodImplementation(cls, selector), to: SetFn.self)(client, selector, UInt8(value), &error)
+        return accepted && error == nil
+    }
+
+    public func switchOff() -> Bool {
+        let selector = NSSelectorFromString("disableMCL:")
+        var error: NSError?
+        let accepted = unsafeBitCast(class_getMethodImplementation(cls, selector), to: SwitchFn.self)(client, selector, &error)
         return accepted && error == nil
     }
 }

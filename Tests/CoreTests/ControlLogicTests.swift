@@ -376,11 +376,6 @@ final class ThroughputTests: XCTestCase {
         XCTAssertEqual(ThroughputMath.rate(new: 2000, old: 1000, seconds: 0), 0)
     }
 
-    func testNetworkCounterWrap() {
-        XCTAssertEqual(ThroughputMath.wrappedDelta(new: 10, old: UInt32.max), 11)
-        XCTAssertEqual(ThroughputMath.wrappedDelta(new: 100, old: 40), 60)
-    }
-
     func testOnlyRealInterfacesCount() {
         XCTAssertTrue(ThroughputMath.isCountedInterface("en0"))
         for name in ["lo0", "utun3", "awdl0", "llw0", "bridge0", "anpi0"] {
@@ -397,30 +392,6 @@ final class ThroughputTests: XCTestCase {
         XCTAssertNotNil(disk.sample())
     }
 }
-
-final class ProcessTests: XCTestCase {
-    func testCPUMath() {
-        XCTAssertEqual(ProcessMath.cpu(newTime: 3_000_000_000, oldTime: 1_000_000_000, elapsedSeconds: 2, nanosecondsPerTick: 1), 1, accuracy: 0.001)
-        XCTAssertEqual(ProcessMath.cpu(newTime: 24, oldTime: 0, elapsedSeconds: 1, nanosecondsPerTick: 41.67), 1e-6, accuracy: 1e-6)
-        XCTAssertEqual(ProcessMath.cpu(newTime: 5, oldTime: 100, elapsedSeconds: 1, nanosecondsPerTick: 1), 0, "PID reused")
-    }
-
-    func testRanking() {
-        let all = [ProcessUsage(pid: 1, name: "a", cpu: 0.1, memory: 300), ProcessUsage(pid: 2, name: "b", cpu: 0.9, memory: 100), ProcessUsage(pid: 3, name: "c", cpu: 0.5, memory: 200)]
-        let top = ProcessSnapshot.top(all, count: 2)
-        XCTAssertEqual(top.byCPU.map(\.pid), [2, 3])
-        XCTAssertEqual(top.byMemory.map(\.pid), [1, 3])
-    }
-
-    func testRealReaderSeesThisProcess() throws {
-        let reader = ProcessReader()
-        XCTAssertNil(reader.sample(), "needs two samples")
-        Thread.sleep(forTimeInterval: 0.05)
-        let snapshot = try XCTUnwrap(reader.sample())
-        XCTAssertFalse(snapshot.byMemory.isEmpty)
-    }
-}
-
 
 final class SpikeFilterAndFloorTests: XCTestCase {
     func testFilterRisesOnlyAfterTheWindowAndFallsAtOnce() {

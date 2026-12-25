@@ -38,30 +38,41 @@ public enum FanKeys {
     public static func maximum(_ index: Int) -> SMCKey { key(index, "Mx") }
     public static func target(_ index: Int) -> SMCKey { key(index, "Tg") }
     public static func mode(_ index: Int) -> SMCKey { key(index, "Md") }
+
+    /// The mode key is spelled `F0md` on the M4 Max Mac Studio and on every Mac with an M5 or later. The spelling follows the
+    /// machine, not the chip, so it can only be found by looking.
+    public static func modeSpellings(_ index: Int) -> [SMCKey] { [mode(index), key(index, "md")] }
 }
 
 public final class FanReader: FanReading, @unchecked Sendable {
     private let smc: any SMCReading
     public let fanCount: Int
+    /// How many fans the Mac says it has. More than `fanCount` if one of them reports limits that cannot be real.
+    public let reportedCount: Int
     /// Limits are hardware constants, cached after the first read.
-    private let limits: [(minimum: Double, maximum: Double)]
+    public let limits: [(index: Int, minimum: Double, maximum: Double)]
+    private let modeKeys: [Int: SMCKey]
 
     public init(smc: any SMCReading) {
         self.smc = smc
-        var found: [(minimum: Double, maximum: Double)] = []
-        let reported = Int(smc.number(FanKeys.count) ?? 0)
-        for index in 0..<min(max(reported, 0), 10) {
+        var found: [(index: Int, minimum: Double, maximum: Double)] = []
+        var modes: [Int: SMCKey] = [:]
+        reportedCount = min(max(Int(smc.number(FanKeys.count) ?? 0), 0), 10)
+        for index in 0..<reportedCount {
             guard let minimum = smc.number(FanKeys.minimum(index)),
                   let maximum = smc.number(FanKeys.maximum(index)),
-                  minimum >= 0, maximum > minimum, maximum < 30000 else { break }
-            found.append((minimum, maximum))
+                  minimum >= 0, maximum > minimum, maximum < 30000 else { continue }
+            found.append((index, minimum, maximum))
+            modes[index] = FanKeys.modeSpellings(index).first { smc.number($0) != nil } ?? FanKeys.mode(index)
         }
         limits = found
+        modeKeys = modes
         fanCount = found.count
     }
 
     public func sample() -> [FanSnapshot] {
-        limits.enumerated().compactMap { index, limit in
+        limits.compactMap { limit in
+            let index = limit.index
             guard let actual = smc.number(FanKeys.actual(index)), actual >= 0, actual < 30000 else { return nil }
             return FanSnapshot(
                 index: index,
@@ -69,7 +80,7 @@ public final class FanReader: FanReading, @unchecked Sendable {
                 minimumRPM: limit.minimum,
                 maximumRPM: limit.maximum,
                 targetRPM: smc.number(FanKeys.target(index)),
-                mode: smc.number(FanKeys.mode(index)).map { Int($0) }
+                mode: modeKeys[index].flatMap { smc.number($0) }.map { Int($0) }
             )
         }
     }

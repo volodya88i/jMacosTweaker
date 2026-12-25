@@ -10,8 +10,12 @@ public enum PowerFlow: Hashable, Sendable {
     case adapterOnly(adapterWatts: Double, systemWatts: Double)
     /// The adapter cannot cover the load, so the battery assists.
     case batteryAssist(adapterWatts: Double, systemWatts: Double, batteryWatts: Double)
+    /// A Mac without a battery: all of it comes from the wall.
+    case desktop(systemWatts: Double)
     /// The numbers do not add up, or a field is missing. The UI shows N/A.
     case inconsistent
+    /// This Mac has no such figures at all, so waiting does not help.
+    case notPublished
 }
 
 public enum PowerFlowMath {

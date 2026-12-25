@@ -15,7 +15,11 @@ enum DebugSnapshots {
             Task { await scenarios(context: context, to: URL(fileURLWithPath: arguments[flag + 1])) }
         }
         if arguments.contains("--steady") { Task { await steady(context: context) } }
-        // `--theme oled` and so on. Saved like any choice, so only for a separate `--settings-suite`.
+        if let flag = arguments.firstIndex(of: "--tour"), arguments.indices.contains(flag + 1) {
+            Task { await tour(context: context, stops: arguments[flag + 1].split(separator: ",").map(String.init)) }
+        }
+        if arguments.contains("--menus") { Task { await menus(context: context) } }
+        // `--theme darker` and so on. Saved like any choice, so only for a separate `--settings-suite`.
         if let flag = arguments.firstIndex(of: "--theme"), arguments.indices.contains(flag + 1), arguments.contains("--settings-suite"),
            let choice = AppearanceChoice(rawValue: arguments[flag + 1]) {
             settings.stored.appearance = choice
@@ -42,8 +46,25 @@ enum DebugSnapshots {
         Task {
             try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             await renderAll(context: context, only: only, to: directory)
-            NSApp.terminate(nil)
+            NSApp.quitFromTask()
         }
+    }
+
+    /// `--menus` prints every main menu item, whether something answers it, and which page each page item leads to.
+    private static func menus(context: AppContext) async {
+        try? await Task.sleep(for: .seconds(1))
+        for menu in NSApp.mainMenu?.items.compactMap(\.submenu) ?? [] {
+            menu.update()
+            for item in menu.items where !item.isSeparatorItem {
+                let answered = item.action.flatMap { NSApp.target(forAction: $0, to: item.target, from: item) } != nil
+                print("\(menu.title) > \(item.title) [\(item.keyEquivalent)] \(answered ? "answered" : "NOTHING ANSWERS") enabled=\(item.isEnabled) state=\(item.state.rawValue)")
+                if item.action == #selector(MainMenu.Actions.showPage) {
+                    NSApp.sendAction(item.action!, to: nil, from: item)
+                    print("   leads to \(context.section.rawValue)")
+                }
+            }
+        }
+        NSApp.quitFromTask()
     }
 
     /// Everything is on screen, far outside it, at the same time, so all of it gets its samples in one wait.
@@ -53,7 +74,7 @@ enum DebugSnapshots {
             let appearance = NSAppearance(named: name)
             for section in WindowSection.allCases where context.isAvailable(section) && only?.contains(section.rawValue) ?? true {
                 // Its own context, because the page on show is part of it.
-                let own = AppContext(settings: context.settings, store: context.store, control: context.control, updates: context.updates, tweaks: context.tweaks, scenarios: context.scenarios)
+                let own = AppContext(settings: context.settings, store: context.store, control: context.control, updates: context.updates, tweaks: context.tweaks, scenarios: context.scenarios, insight: context.insight)
                 own.section = section
                 let controller = NSHostingController(rootView: RootView(context: own))
                 controller.sceneBridgingOptions = [.toolbars]
@@ -93,8 +114,11 @@ enum DebugSnapshots {
             shot.window.orderBack(nil)
             shot.window.setFrameOrigin(NSPoint(x: -4000, y: -4000))
         }
-        // Pages sample every 2 s and load figures need two samples, so graphs have a few points after this.
-        try? await Task.sleep(for: .seconds(12))
+        // Pages sample every 2 s and load figures need two samples, so graphs have a few points after this. `--wait <seconds>`
+        // fills them further.
+        let flag = CommandLine.arguments.firstIndex(of: "--wait")
+        let wait = flag.flatMap { CommandLine.arguments.indices.contains($0 + 1) ? Double(CommandLine.arguments[$0 + 1]) : nil } ?? 12
+        try? await Task.sleep(for: .seconds(wait))
         for shot in shots {
             guard shot.fits else { continue }
             shot.window.setContentSize(shot.view.fittingSize)
@@ -131,7 +155,7 @@ enum DebugSnapshots {
             }
         }
         monitor.stop()
-        NSApp.terminate(nil)
+        NSApp.quitFromTask()
     }
 
     /// `--steady` measures this process's CPU time with the window closed, then on each page for 15 s, on screen.
@@ -154,7 +178,7 @@ enum DebugSnapshots {
            let section = WindowSection(rawValue: CommandLine.arguments[flag + 1]) {
             context.openWindow(section)
             await measure(section.rawValue, seconds: 60)
-            NSApp.terminate(nil)
+            NSApp.quitFromTask()
             return
         }
         await measure("closed")
@@ -165,7 +189,7 @@ enum DebugSnapshots {
         }
         NSApp.windows.first { $0.title == context.section.title }?.close()
         await measure("reclosed")
-        NSApp.terminate(nil)
+        NSApp.quitFromTask()
     }
 
     /// `--sizes <dir>` puts the real window through a range of widths, from below its minimum to very wide, and reports
@@ -207,7 +231,7 @@ enum DebugSnapshots {
                 }
             }
         }
-        NSApp.terminate(nil)
+        NSApp.quitFromTask()
     }
 
     /// `--looks <dir>` switches the open window through every appearance, as the picker does, and opens the overview
@@ -232,7 +256,7 @@ enum DebugSnapshots {
             panels.close()
             try? await Task.sleep(for: .milliseconds(400))
         }
-        NSApp.terminate(nil)
+        NSApp.quitFromTask()
     }
 
     /// `--scenarios <dir>` shows the scenarios of the settings suite at work: the page, the editor of each, and the pages
@@ -283,7 +307,38 @@ enum DebugSnapshots {
         context.settings.stored.scenarios = all
         try? await Task.sleep(for: .milliseconds(200))
         report("scenarios back")
-        NSApp.terminate(nil)
+        NSApp.quitFromTask()
+    }
+
+    /// `--tour <page,page,…>` opens one page after the other, as clicks in the sidebar do, and reports how evenly the
+    /// frames came. `down` scrolls the page on show, and the name of a fan mode selects it. Slow enough to film the window meanwhile.
+    private static func tour(context: AppContext, stops: [String]) async {
+        setlinebuf(stdout)
+        guard let first = stops.first.flatMap(WindowSection.init) else { return }
+        func scroller(_ view: NSView) -> NSScrollView? {
+            if let found = view as? NSScrollView, found.frame.width > 450 { return found }
+            return view.subviews.lazy.compactMap(scroller).first
+        }
+        context.openWindow(first)
+        guard let window = NSApp.windows.first(where: { $0.title == context.section.title }) else { return }
+        window.setFrame(NSRect(x: 40, y: 80, width: 900, height: 760), display: true)
+        try? await Task.sleep(for: .seconds(6))
+        let meter = FrameMeter()
+        for stop in stops.dropFirst() {
+            meter.start(in: window)
+            if let page = WindowSection(rawValue: stop) {
+                context.section = page
+            } else if let preset = FanPreset(rawValue: stop) {
+                context.control.select(preset: preset)
+            } else if let view = window.contentView.flatMap(scroller) {
+                view.contentView.scroll(to: NSPoint(x: 0, y: view.contentView.bounds.minY + 160))
+                view.reflectScrolledClipView(view.contentView)
+            }
+            try? await Task.sleep(for: .milliseconds(700))
+            print("to \(stop): \(meter.stop())")
+            try? await Task.sleep(for: .milliseconds(500))
+        }
+        NSApp.quitFromTask()
     }
 
     /// `--sidebar <dir>` hides and shows the sidebar at several widths. Reports how evenly the frames came and takes
@@ -329,7 +384,7 @@ enum DebugSnapshots {
                 }
             }
         }
-        NSApp.terminate(nil)
+        NSApp.quitFromTask()
     }
 
     /// One window as the screen shows it. Needs the screen recording permission.
@@ -368,6 +423,7 @@ enum DebugSnapshots {
         try? bitmap.representation(using: .png, properties: [:])?.write(to: url)
     }
 }
+
 /// Times the display's frames as the main thread gets them, and follows the left edge of the page.
 @MainActor
 final class FrameMeter: NSObject {
@@ -398,7 +454,8 @@ final class FrameMeter: NSObject {
         link?.invalidate()
         let gaps = zip(times.dropFirst(), times).map { ($0 - $1) * 1000 }
         let late = gaps.filter { $0 > 12.5 }.count
-        return String(format: "%d frames, worst gap %.0f ms, %d over 12 ms, edge ", gaps.count, gaps.max() ?? 0, late)
+        let worst = gaps.indices.max { gaps[$0] < gaps[$1] }.map { (times[$0] - times[0]) * 1000 } ?? 0
+        return String(format: "%d frames, worst gap %.0f ms at %.0f ms, %d over 12 ms, edge ", gaps.count, gaps.max() ?? 0, worst, late)
             + edges.reduce(into: [Int]()) { if $0.last != $1 { $0.append($1) } }.map(String.init).joined(separator: " ")
     }
 }

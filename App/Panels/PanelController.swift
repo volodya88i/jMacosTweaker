@@ -11,13 +11,23 @@ final class PanelController: NSObject, NSPopoverDelegate {
     /// Without this, that same click would open it again at once.
     private var lastClose: (module: Module?, time: TimeInterval)?
 
+    /// The mouse went down before or as the popover closed, so this is the click that closed it.
+    nonisolated static func closedByClick(pressedAt: TimeInterval?, closedAt: TimeInterval) -> Bool {
+        pressedAt.map { closedAt >= $0 - 0.05 } ?? false
+    }
+
+    /// When the mouse button went down, if the current event is its release.
+    private var pressedAt: TimeInterval? {
+        guard NSApp.currentEvent?.type == .leftMouseUp else { return nil }
+        return ProcessInfo.processInfo.systemUptime - CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .leftMouseDown)
+    }
+
     func toggle<Content: View>(module: Module?, anchor: NSView, solid: Bool, @ViewBuilder content: () -> Content) {
-        let now = ProcessInfo.processInfo.systemUptime
         if let popover, popover.isShown {
             let same = openModule == module
             close()
             if same { return }
-        } else if let lastClose, lastClose.module == module, now - lastClose.time < 0.35 {
+        } else if let lastClose, lastClose.module == module, Self.closedByClick(pressedAt: pressedAt, closedAt: lastClose.time) {
             self.lastClose = nil
             return
         }

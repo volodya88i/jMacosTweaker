@@ -18,13 +18,18 @@ extension View {
 private struct CardSurface: ViewModifier {
     let radius: CGFloat
     @Environment(\.surfaces) private var surfaces
+    @Environment(\.colorSchemeContrast) private var contrast
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         content
             .background(surfaces.map { AnyShapeStyle($0.card) } ?? AnyShapeStyle(.background.secondary), in: shape)
             .overlay {
-                if let surfaces { shape.strokeBorder(surfaces.edge).allowsHitTesting(false) }
+                if contrast == .increased {
+                    shape.strokeBorder(.primary.opacity(0.5)).allowsHitTesting(false)
+                } else if let surfaces {
+                    shape.strokeBorder(surfaces.edge).allowsHitTesting(false)
+                }
             }
     }
 }
@@ -105,14 +110,16 @@ struct PageScroll<Content: View>: View {
         ScrollView {
             Group {
                 if isLazy {
-                    LazyVStack(alignment: .leading, spacing: 16) { content }
+                    // As one piece: its parts are made while scrolling, where a fade would only be in the way.
+                    LazyVStack(alignment: .leading, spacing: 16) { content }.modifier(Entrance())
                 } else {
-                    VStack(alignment: .leading, spacing: 16) { content }
+                    VStack(alignment: .leading, spacing: 16) { Cascade { content } }
                 }
             }
             .padding(Tokens.Size.pagePadding)
             .frame(maxWidth: .infinity, alignment: .topLeading)
         }
+        .softTitleBarEdge()
     }
 }
 
@@ -134,7 +141,7 @@ struct SectionTitle: View {
 
 // MARK: Values
 
-/// One large number with its unit, in tabular figures so it does not jitter.
+/// One large number with its unit, in tabular figures so it does not jitter. Only the digits that change roll.
 struct BigValue: View {
     let value: String
     var unit: String = ""
@@ -143,10 +150,13 @@ struct BigValue: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 3) {
+            // The text gives the place, the baseline and what VoiceOver reads. The digits are layers on top.
             Text(value)
                 .font(.system(size: size, weight: .semibold))
-                .foregroundStyle(color)
-                .contentTransition(.identity)
+                .opacity(0)
+                .overlay { RollingDigits(text: value, size: size, color: color) }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(value)
             if !unit.isEmpty {
                 Text(unit)
                     .font(.system(size: max(size * 0.42, 11), weight: .medium))
@@ -219,7 +229,8 @@ struct InfoRows: View {
     }
 }
 
-/// A colored capsule with a dot, for states such as Running or Manual.
+/// A colored capsule with a dot, for states such as Running or Manual. The dot carries the color and the text stays in
+/// the text color: green words on pale green had a contrast of 1.9 in light mode.
 struct StatusBadge: View {
     let text: String
     var color: Color = .secondary
@@ -233,7 +244,8 @@ struct StatusBadge: View {
         .padding(.horizontal, 7)
         .padding(.vertical, 2.5)
         .background(color.opacity(0.14), in: Capsule())
-        .foregroundStyle(color == .secondary ? Color.secondary : color)
+        .foregroundStyle(color == .secondary ? Color.secondary : .primary)
+        .motion(Motion.layout, value: text)
     }
 }
 
@@ -271,23 +283,26 @@ struct CapsuleBar: View {
     @Environment(\.dataTint) private var dataTint
 
     var body: some View {
-        GeometryReader { geometry in
-            let width = geometry.size.width
-            ZStack(alignment: .leading) {
-                Capsule().fill(.quaternary)
-                Capsule()
-                    .fill(tint ?? dataTint)
-                    .frame(width: max(width * min(max(fraction, 0), 1), fraction > 0 ? height : 0))
-                if let marker {
-                    Capsule()
-                        .fill(.primary.opacity(0.7))
-                        .frame(width: 2, height: height + 6)
-                        .offset(x: min(max(width * marker - 1, 0), width - 2))
-                }
-            }
+        Capsule()
+            .fill(.quaternary)
+            .overlay { BarFill(fraction: min(max(fraction, 0), 1), color: tint ?? dataTint) }
+            .overlay { if let marker { Mark(fraction: marker).fill(.primary.opacity(0.7)) } }
+            .motion(Motion.layout, value: marker)
+            .frame(height: height)
+            .accessibilityHidden(true)
+    }
+
+    private struct Mark: Shape {
+        var fraction: Double
+        var animatableData: Double {
+            get { fraction }
+            set { fraction = newValue }
         }
-        .frame(height: height)
-        .accessibilityHidden(true)
+
+        func path(in rect: CGRect) -> Path {
+            let x = min(max(rect.width * fraction - 1, 0), rect.width - 2)
+            return Path(roundedRect: CGRect(x: rect.minX + x, y: rect.minY - 3, width: 2, height: rect.height + 6), cornerRadius: 1)
+        }
     }
 }
 
@@ -303,22 +318,37 @@ struct StackedBar: View {
     let parts: [Part]
     var total: Double
     var height: CGFloat = 8
+    @State private var isFilled = false
 
     var body: some View {
-        GeometryReader { geometry in
-            HStack(spacing: 1.5) {
-                ForEach(parts) { part in
-                    Rectangle()
-                        .fill(part.color)
-                        .frame(width: max(geometry.size.width * part.value / max(total, 1) - 1.5, 0))
+        let ends = parts.reduce(into: [0.0]) { $0.append($0[$0.count - 1] + $1.value / max(total, 1)) }
+        Rectangle()
+            .fill(.quaternary)
+            .overlay {
+                ForEach(Array(parts.enumerated()), id: \.element.id) { index, part in
+                    Segment(start: isFilled ? ends[index] : 0, end: isFilled ? ends[index + 1] : 0).fill(part.color)
                 }
-                Spacer(minLength: 0)
             }
-            .background(.quaternary)
             .clipShape(Capsule())
+            // Only for a change that can be seen.
+            .motion(Motion.data, value: ends.map { ($0 * 60).rounded() })
+            .motion(Motion.fill, value: isFilled)
+            .frame(height: height)
+            .onAppear { isFilled = true }
+            .accessibilityHidden(true)
+    }
+
+    private struct Segment: Shape {
+        var start: Double
+        var end: Double
+        var animatableData: AnimatablePair<Double, Double> {
+            get { .init(start, end) }
+            set { (start, end) = (newValue.first, newValue.second) }
         }
-        .frame(height: height)
-        .accessibilityHidden(true)
+
+        func path(in rect: CGRect) -> Path {
+            Path(CGRect(x: rect.width * start, y: rect.minY, width: max(rect.width * (end - start) - 1.5, 0), height: rect.height))
+        }
     }
 }
 
@@ -341,7 +371,27 @@ struct Legend: View {
     }
 }
 
-/// History graph with a soft fill. Drawn with `Canvas`, so a new sample redraws only this view.
+/// Where samples go in a graph. The newest is at the right edge. Until there are enough, the left stays empty: three
+/// samples stretched over the whole width looked like a long, quiet history.
+enum GraphSpace {
+    static let fewest = 40
+
+    /// The steps between samples that fill the width.
+    static func across(_ count: Int) -> Double { Double(max(count, fewest) - 1) }
+
+    static func x(_ index: Int, of count: Int, width: CGFloat) -> CGFloat {
+        let slots = max(count, fewest)
+        return width * CGFloat(slots - count + index) / CGFloat(slots - 1)
+    }
+
+    /// The sample nearest to a position between 0 and 1.
+    static func index(at fraction: CGFloat, of count: Int) -> Int {
+        let slots = max(count, fewest)
+        return max(Int((min(max(fraction, 0), 1) * CGFloat(slots - 1)).rounded()) - (slots - count), 0)
+    }
+}
+
+/// History graph with a soft fill.
 struct Sparkline: View {
     let history: History
     /// Fixed scale keeps percentages honest. Nil scales to the visible maximum.
@@ -352,35 +402,43 @@ struct Sparkline: View {
     @Environment(\.dataTint) private var dataTint
 
     var body: some View {
-        let color = tint ?? dataTint
-        Canvas { context, size in
+        let color = NSColor(tint ?? dataTint), top = top, history = history
+        GraphPicture(newest: history.total, across: GraphSpace.across(history.count), bottom: 0, top: Double(top)) { context, size in
             guard history.count > 1 else { return }
-            var top = maximum ?? 0
-            if maximum == nil {
-                history.forEach { top = max(top, $0) }
-                top = max(top * 1.15, 1)
-            }
-            // Fills the width from the first samples, so a graph never looks like a stub right after opening.
-            let step = size.width / CGFloat(history.count - 1)
-            var line = Path()
+            let line = CGMutablePath()
             var index = 0
             history.forEach { value in
-                let point = CGPoint(x: CGFloat(index) * step, y: size.height - 1 - CGFloat(min(max(value / top, 0), 1)) * (size.height - 2))
+                let point = CGPoint(x: GraphSpace.x(index, of: history.count, width: size.width), y: size.height - 1 - CGFloat(min(max(value / top, 0), 1)) * (size.height - 2))
                 if index == 0 { line.move(to: point) } else { line.addLine(to: point) }
                 index += 1
             }
-            var area = line
+            let area = CGMutablePath()
+            area.addPath(line)
             area.addLine(to: CGPoint(x: size.width, y: size.height))
-            area.addLine(to: CGPoint(x: 0, y: size.height))
+            area.addLine(to: CGPoint(x: GraphSpace.x(0, of: history.count, width: size.width), y: size.height))
             area.closeSubpath()
-            context.fill(area, with: .linearGradient(
-                Gradient(colors: [color.opacity(0.28), color.opacity(0.02)]),
-                startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)
-            ))
-            context.stroke(line, with: .color(color), style: StrokeStyle(lineWidth: 1.5, lineJoin: .round))
+            context.saveGState()
+            context.addPath(area)
+            context.clip()
+            if let fill = CGGradient(colorsSpace: nil, colors: [color.faded(0.28).cgColor, color.faded(0.02).cgColor] as CFArray, locations: nil) {
+                context.drawLinearGradient(fill, start: .zero, end: CGPoint(x: 0, y: size.height), options: [])
+            }
+            context.restoreGState()
+            context.addPath(line)
+            context.setStrokeColor(color.cgColor)
+            context.setLineWidth(1.5)
+            context.setLineJoin(.round)
+            context.strokePath()
         }
         .frame(height: height)
         .accessibilityHidden(true)
+    }
+
+    private var top: Float {
+        if let maximum { return maximum }
+        var top: Float = 0
+        history.forEach { top = max(top, $0) }
+        return max(top * 1.15, 1)
     }
 }
 
@@ -447,8 +505,10 @@ struct CommandLineView: View {
                 copied = true
             } label: {
                 Label(copied ? String(localized: "Copied") : String(localized: "Copy"), systemImage: copied ? "checkmark" : "doc.on.doc")
+                    .contentTransition(.symbolEffect(.replace))
             }
             .controlSize(.small)
+            .motion(Motion.touch, value: copied)
         }
         .padding(8)
         .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -458,6 +518,16 @@ struct CommandLineView: View {
 // MARK: Liquid Glass with fallbacks
 
 extension View {
+    /// Content fades out under the title bar instead of passing below a visible bar.
+    @ViewBuilder
+    func softTitleBarEdge() -> some View {
+        if #available(macOS 26, *) {
+            scrollEdgeEffectStyle(.soft, for: .top)
+        } else {
+            self
+        }
+    }
+
     /// Liquid Glass on macOS 26 and later, the classic borderless look before it.
     @ViewBuilder
     func glassButton() -> some View {
@@ -513,6 +583,11 @@ extension View {
     }
 }
 
+/// A plain button that keeps its colors while disabled or pressed.
+struct UndimmedButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View { configuration.label }
+}
+
 /// The two round buttons in the title bar. The system's glass circle is a solid gray on dark pages and drew more attention
 /// than the page, so this one is only a hint of a circle until the pointer is over it.
 struct TitleBarButtonStyle: ButtonStyle {
@@ -539,7 +614,8 @@ struct TitleBarButtonStyle: ButtonStyle {
                 .background(.primary.opacity(fill), in: .circle)
                 .contentShape(.circle)
                 .onHover { isHovered = $0 }
-                .animation(.easeOut(duration: 0.15), value: isHovered)
+                .scaleEffect(configuration.isPressed ? 0.93 : 1)
+                .motion(Motion.touch, value: fill)
         }
     }
 }

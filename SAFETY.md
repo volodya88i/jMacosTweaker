@@ -1,6 +1,7 @@
 # Safety
 
-The app may only leave the system as safe as the default, or safer. These invariants cannot be disabled by the user.
+The app may only leave the system as safe as the default, or safer. No setting disables these invariants, with one
+exception: the owner can turn the thermal supervisor (4) off. A hand-back to macOS at 110 °C (115 °C on an M4 Max) stays on even then.
 
 ## Invariants and enforcement
 
@@ -8,8 +9,8 @@ The app may only leave the system as safe as the default, or safer. These invari
 | --- | --- | --- | --- |
 | 1 | Minimal whitelisted API, no raw key write | Closed enum of operations; clamping in the helper | Unit tests, code review |
 | 2 | Only the verified app may connect | Audit token, install path, pinned code directory hash | Tests, on-device |
-| 3 | Fail safe to system control | Watchdog, disconnect grace, wake handling, boot restore | Chaos tests, on-device |
-| 4 | Thermal supervisor overrides everything, unless the owner turns it off; a hand-back to macOS at 110 °C stays | Runs in the helper, before every write | Unit and chaos tests |
+| 3 | Fail safe to system control | Heartbeat, disconnect grace, a watchdog on the control loop, wake handling, boot restore | Chaos tests, on-device |
+| 4 | Thermal supervisor overrides everything, unless the owner turns it off; the last-resort hand-back to macOS stays | Runs in the helper, before every write | Unit and chaos tests |
 | 5 | Fans stay within hardware min and max; no manual mode without a live controller | Clamp at the writer; mode tied to controller lifetime | Unit tests, on-device |
 | 6 | Read-back after each write: next tick for fan targets, battery state for `CHIE`, which does not echo | Bounded retry, then revert and report | Chaos tests, on-device |
 | 7 | Restore journal; idempotent, de-duplicated writes | Journal before write | Unit tests, on-device |
@@ -23,12 +24,15 @@ The app may only leave the system as safe as the default, or safer. These invari
 | --- | --- |
 | App quits, crashes or is killed | XPC disconnect, short grace period, fans return to Auto |
 | Helper crashes or restarts | At launch, read the journal and restore system control |
+| Helper hangs | After 15 s without a sign of life while something is controlled, it ends itself. launchd restarts it, which restores system control |
 | Sleep or wake | Hand back to system before sleep; re-evaluate on wake |
 | Control sensor stale, missing or implausible | Return to system control and report |
-| Repeated write or read-back failure | Stop writing, return to system control, report |
-| Critical temperature | Max fans or system control until recovery with hysteresis |
+| The cores that get hottest cannot be read | Control is refused, or ends after 5 s. Only Max goes on, because nothing cools more |
+| A fan stands still although it was told to turn | Return to system control after 30 s and report |
+| Repeated write or read-back failure | Stop writing, return to system control, report. Tried again after 1, 5 and 15 minutes, then not any more |
+| Critical temperature | The supervisor raises fans up to the top of the owner's curve until the Mac has cooled down. At a 10 s average of 110 °C (M4 Max: 115 °C, battery: 55 °C) fans go back to macOS, unless one is at its maximum already: then the others join it |
 | Battery state unreadable | Enable charging |
-| Another tool writing fan or charge keys | Detected by label and by unexpected read-back; control stops and the UI names the tool |
+| Another tool writing fan or charge keys | Detected by label and process name, by a fan already in manual mode, and by unexpected read-back; control is refused or stops |
 | macOS update changes keys | Probe mismatch; feature becomes read-only with an explanation |
 | App rebuilt, hash no longer matches | Connection refused; UI shows the re-pin command |
 
@@ -58,6 +62,24 @@ enforces it, including its own safety behavior. No SMC key is written. Only valu
 change is read back. The helper's limit engine stays unused on the tested Mac, since `CHIE` cuts the adapter rather than
 holding charge.
 
+### Below 80% (2026-12-25, macOS 27 only, UNVERIFIED on hardware)
+
+macOS holds any limit it finds in its own setting, but its client accepts 80 to 100% only. So the helper first sets 80% the
+supported way, then changes just that number, 50 to 79, in the same place, and tells macOS that the setting changed. macOS
+stays in charge of the battery the whole time, with its own safety behavior, also while this app or the helper is not running.
+
+| Rule | Enforced by |
+| --- | --- |
+| One whole number from 50 to 79. No key, no text and no path comes from the request | `ChargeLimitRequest`, `LowChargeLimit.range` |
+| Only on macOS 27, and only through the app of the user at the screen | `LowChargeLimit.isSupported`, `ClientID.mayWrite` |
+| What was there before is written to disk first, so it can be undone after a crash | `LowChargeLimitControl.apply` |
+| A low limit another tool has set is not touched | `LowChargeLimitControl.apply` |
+| Removing the helper puts the earlier limit back, or stops and says so | `uninstall_helper.sh`, `testALowChargeLimitIsPutBackFirst` |
+| The app says "macOS holds this limit" only after macOS lists it among the limits in force | `EnforcedChargeLimit`, `ChargeLimitStanding` |
+
+If a macOS update changes the format, the limit is not confirmed, the app warns, and the battery charges as macOS decides.
+"Restore System Defaults" leaves the limit alone, like the one in System Settings.
+
 ## Pause Charging (2026-11-15)
 
 The owner asked for a manual pause as a backup when the macOS limit does not hold. It is the one use of `CHIE` on Mac16,8,
@@ -71,9 +93,9 @@ and writing 0 brings the adapter back. Run by the helper, so it keeps going with
 | Unreadable battery ends it at once | Percent checked first | `testUnreadableBatteryEndsThePauseAtOnce` |
 | Never longer than a day, even when only a level is given | `ChargeStateMachine.validated` | `testPauseIsCappedAtADay` |
 | No draining while asleep: charging is allowed before sleep and the pause resumes after wake | `ControlCore.willSleep` | `testSleepAllowsChargingAndWakeResumesThePause` |
-| Survives a helper restart, with a wall-clock end | Saved with the charge policy | `testPauseSurvivesAHelperRestart` |
+| Survives a helper restart, with a wall-clock end, and ends no later if the clock is set back | Saved with the charge policy; uptime counts as well | `testPauseSurvivesAHelperRestart`, `testAPauseEndsOnTimeEvenIfTheClockIsSetBack` |
 | Restore defaults ends it | `ControlCore.restoreDefaults` | `testRestoreDefaultsEndsThePause` |
-| A pause that does not stop charging within 60 s is turned off | Existing effect check | `testInhibitThatHasNoEffectIsTurnedOff` |
+| A pause that does not stop charging within 60 s is over. If charging starts again later, the key is written once more | Effect check | `testAPauseThatHasNoEffectIsOver`, `testChargingThatStartsAgainIsStoppedOnceMore` |
 
 Needs on-device verification: a full pause through the app, from start to its time, its level and Resume.
 
@@ -107,7 +129,7 @@ Macs Fan Control's helper loads at boot, so fan control was correctly blocked wh
 | One slow helper reply stopped the app's heartbeat for good | Fans handed back unexpectedly (fails safe, but wrong) | The heartbeat survives up to 6 missed beats |
 | Imported settings were not range-checked | An interval of 0 would make sampling spin | `AppSettings.normalized` clamps every number |
 | Placeholder temperatures passed the 1 to 130 °C check: 1.5 to 8.3 °C, and exactly 40.0 from every P-cluster sensor while the cluster is powered down | Wrong minimums; worse, a CPU really at 90 °C could read 40.0 to the supervisor | Placeholders are rejected per sample: floor, exact 40.0 on a die, identical die readings, median check |
-| Sensors asleep when the list was built, such as the GPU's at idle, were missing for the whole session | The supervisor never saw the GPU | They wait and join when they first report a real value; the helper rebuilds its groups when that happens. Verified on Mac16,8: all 45 P and 22 GPU sensors listed, no exact 40.0 accepted, lowest accepted value 24 °C |
+| Sensors asleep when the list was built, such as the GPU's at idle, were missing for the whole session | The supervisor never saw the GPU | They wait and join when they first report a real value; the helper rebuilds its groups when that happens. Verified on Mac16,8: no exact 40.0 accepted, lowest accepted value 24 °C. The 45 performance core sensors counted then were one of two clusters. Since 2026-12-25 the other, `Tp0*`, counts too, and the SMC's own maximum covers both |
 
 Not changed, and why: `FileStore` sets 0600 after an atomic write, so a journal is briefly world-readable; it holds no
 secrets. The native charge limit client leaks one object once per launch through its private `alloc`/`init` path.
@@ -122,18 +144,35 @@ secrets. The native charge limit client leaks one object once per launch through
 
 ## Installing from the app
 
-**Install Helper…** runs the bundled `install_helper.sh` as root through `osascript` with `do shell script … with
-administrator privileges`, so macOS shows its own password dialog; the app never receives the password. Before that the
-app checks its own bundle with `SecStaticCodeCheckValidity` (all architectures, strict, nested code), so a copy whose
-scripts were edited after signing is refused (tested: a one-line change to the script fails the check). The script then
-applies all of its own checks to a root-owned staged copy, as before. Arguments are single-quoted for the shell and
-escaped for AppleScript (tested with spaces, quotes and apostrophes in paths). **Remove Helper…** restores defaults
-first, then runs `uninstall_helper.sh` the same way.
+**Install Helper…** starts a fixed command as root through `osascript` with `do shell script … with administrator
+privileges`, so macOS shows its own password dialog; the app never receives the password. **Remove Helper…**, the command
+under "Use Terminal instead" and the installer in the disk image use the same command.
 
-The dialog can stay open for minutes, and the app may sit in a folder other processes can write to. So after it, nothing is
-trusted by path. Root copies the script into a private folder and runs the copy only if its SHA-256 is the one the app read
-while its signature was intact, and `install_helper.sh --expect-cdhash` installs only the build with the running app's code
-hash (a changed script was tested and is refused).
+- **Nothing from the caller's environment gets through.** osascript is started with a fixed `PATH` and nothing else, the
+  command begins with `/usr/bin/env -i`, and every `bash` runs with `-p`. Both scripts set `PATH` themselves, because `sudo`
+  keeps the user's (`RootShellTests`, `testNoToolOrStartupFileOfTheUserRuns`).
+- **Nothing is trusted by path.** The dialog can stay open for minutes, and the app may sit in a folder other processes can
+  write to. So root copies the app into a private folder, has `codesign` compare the copy with one code hash, and only then
+  runs the script inside the copy. That hash covers the scripts and the helper (`InstallCommandTests`).
+- **The hash is that of the running code.** The app reads it once at launch and confirms it with the kernel. An app that was
+  replaced on disk since, by an update or by another program, is refused with a message (`OwnCodeTests`). The disk image
+  passes the hash of the app it was made with.
+- **`install_helper.sh`** repeats its checks on a root-owned copy, removes access lists and set-user-ID bits, which no
+  signature covers, and moves the finished app into place in one step, never through a link. Then it checks what lies there. If
+  anything fails, the previous installation is put back. Something else with the same name is never replaced
+  (`InstallScriptTests`).
+- **`uninstall_helper.sh`** is also installed in the root-only support folder. If the helper could not confirm that it handed
+  everything back, the script stops with status 3, removes nothing and starts the helper again. `--force` removes the helper
+  but keeps the restore record, so a helper installed later can still undo it (`UninstallScriptTests`). Moving the app to the
+  Trash does not remove the helper.
+
+**What this does not prove.** A build without a Developer ID says nothing about who made it. The pin protects the helper after
+a good installation; it does not show that the app you installed was the published one. For that, compare the image with the
+SHA-256 on the release page, and with its signature if the release has one (`tools/sign_release.sh`).
+
+A program that already runs as you can still show a password dialog of its own, change what you type or paste in Terminal, or
+put a different app in your Applications folder and wait for you to install its helper. It can also start Gliese with
+settings of its choice, so every limit that matters for safety is in the helper.
 
 ## Tweaks
 
@@ -146,19 +185,21 @@ hash (a changed script was tested and is refused).
 - The DNS cache and the Spotlight index need root and use fixed commands built into the app, after the macOS password dialog.
 - **Touch ID for sudo** adds one line to `/etc/pam.d/sudo_local` and takes only that line out again (`SudoTouchIDTests`).
   macOS guards that folder even from root and refused the command when it ran through the password dialog (2026-12-22). The
-  app does not work around this: it opens the command in Terminal, where macOS asks the user for permission.
+  app does not work around this: the user pastes the command into Terminal, where macOS asks for permission. The command holds
+  the whole script, so there is no file that another program could swap. A failed write, such as on a full disk, leaves the
+  file as it was (`SudoTouchIDCommandTests`).
 - **Efficiency cores only** gives the user's own processes the system's background priority with `setpriority`. It is taken
-  back when an app leaves the list and when jMacosTweaker quits. After a crash of jMacosTweaker it stays until the app is
-  restarted or taken off the list. Process IDs are looked up by path right before each change, so a reused one is not touched.
+  back when an app leaves the list and when Gliese quits. After a crash of Gliese it stays until the app is
+  restarted or taken off the list. Process IDs are looked up by path, or by the path of the app macOS holds responsible for them, right before each change, so a reused one is not touched.
 - **Dock gaps** change only the list of Dock tiles, and never write it if it could not be read.
 - Nothing here touches System Integrity Protection, Gatekeeper, FileVault or the firewall.
 
 ## Network
 
 The app makes one kind of network request, and only with Settings > Updates on (off by default): a GET of
-`https://api.github.com/repos/volodya88i/jMacosTweaker/releases/latest` at most once a day, from an ephemeral session
-with no cookies, cache or credentials. The only header beyond the defaults is `User-Agent: jMacosTweaker`. Only
-`tag_name`, `draft` and `prerelease` are read; replies over 512 KB are refused, and a tag must be one to three plain
+`https://api.github.com/repos/volodya88i/jMacosTweaker/releases/latest` once a day (a failed check again after an hour), from an ephemeral
+session with no cookies, cache or credentials. The only header beyond the defaults is `User-Agent: Gliese`. Only
+`tag_name`, `draft` and `prerelease` are read; reading stops at 512 KB, and a tag must be one to three plain
 numbers (`ReleaseCheckTests`). The release link is built from that number, never taken from the reply. Nothing is
 downloaded or installed. The helper makes no network requests.
 
@@ -174,7 +215,7 @@ downloaded or installed. The helper makes no network requests.
 | --- | --- | --- |
 | The helper ran at background priority | Late control ticks and missed heartbeats while the Mac is hot | `ProcessType` is `Interactive` |
 | The helper's own hold-up counted as the app going away | Control lost under load | One 10 s grace after a gap of more than 4 s between ticks, cleared by the next heartbeat. A hung app still loses control after 20 s, or at most 10 s after a hold-up. `BusyMacTests` |
-| The test-install flag counted for every macOS version | Unverified writes after a major update | The flag names its model and macOS major version. Empty flags from 0.3.1 and earlier still count until the next install stamps them |
+| The test-install flag counted for every macOS version | Unverified writes after a major update | The flag names its model and macOS major version. Installing drops empty flags from 0.3.1 and earlier |
 
 ## Known weaknesses
 
@@ -184,7 +225,8 @@ downloaded or installed. The helper makes no network requests.
   that binary must be blocked by the hardened runtime. This must be tested, not assumed.
 - **`auditToken` is not public API on `NSXPCConnection`.** If it goes away, the helper refuses all connections, which
   fails safe. `setCodeSigningRequirement` with the pinned hash is applied as well.
-- **Conflict detection only knows listed tools.** Others show up as read-back mismatches, which stop control.
+- **Conflict detection only knows listed tools.** Others show up as a fan in manual mode or as read-back mismatches. Both stop
+  control. Monitors whose helper always runs (Stats, iStat Menus, Sensei) do not block it.
 - **Every rebuild requires re-pinning** by re-running the install script with sudo.
 - **Key semantics come from observation.** Apple publishes no SMC documentation, so behavior can change in any update.
 - **The charge limit uses a private macOS interface** that an update could change or lock down. Then the control is not
@@ -196,8 +238,8 @@ downloaded or installed. The helper makes no network requests.
 | --- | --- | --- |
 | 1 | `HelperXPC`, `ControlWrite`, `ControlCore.validate` | `WhitelistTests`, `ValidationTests` |
 | 2 | `ClientVerifier`, `CodeInspector`, `HelperDaemon` | `ClientVerifierTests`. Real connections need on-device verification |
-| 3 | `ControlCore` events, `HelperDaemon` power and signal handling | `FailSafeTests`. Real sleep and SIGTERM need on-device verification |
-| 4 | `ThermalSupervisor`, `ControlCore.tickFans` | `SupervisorTests` |
+| 3 | `ControlCore` events, `Watchdog`, `HelperDaemon` power and signal handling | `FailSafeTests`, `HandBackTests`, `WatchdogTests`. Real sleep and SIGTERM need on-device verification |
+| 4 | `ThermalSupervisor`, `ChipThermals`, `ControlCore.tickFans` | `SupervisorTests`, `ProtectionTests`, `CoverageTests` |
 | 5 | `CurveMath.rpm`, `ControlCore.command` | `LimitsAndReadbackTests` |
 | 6 | `VerifiedWriter` | `LimitsAndReadbackTests`, `ChargeControlTests` |
 | 7 | `RestoreJournal`, `ControlCore.enterManual` | `FailSafeTests`, `testIdenticalTargetsAreNotRewritten` |
@@ -205,22 +247,27 @@ downloaded or installed. The helper makes no network requests.
 | 9 | `KeyWhitelist`, checked again in `RawSMCPort.write` | `WhitelistTests` |
 | 10 | `CapabilityProbe` | `CapabilityTests` |
 
-Control stays off unless the model and macOS major version are on the verified list, which is empty until an on-device
-test passes. A root-owned flag file, created only by `install_helper.sh --allow-unverified-control`, allows a deliberate
-test. An update to a new macOS major version turns control off again.
+Control stays off unless the model and macOS major version are on the verified list. It holds only what passed an on-device
+test: Mac16,8 with macOS 27. A root-owned flag file, created only by `install_helper.sh --allow-unverified-control`, allows
+a deliberate test on another Mac. An update to a new macOS major version turns control off again.
 
-The owner can move the CPU and GPU limits (10 s average 85 to 105 °C, single reading 95 to 110 °C and at least 3 °C
+The owner can move the CPU and GPU limits (10 s average 85 to 105 °C, critical reading 95 to 110 °C and at least 3 °C
 higher) or turn the supervisor off, from the Fans page; turning it off asks first. The helper clamps whatever it
 receives. On or off, a last resort that no setting removes hands fans back to macOS when the CPU or GPU averages
 110 °C, or the battery 55 °C, for 10 s. It is needed with protection on as well, because since 0.2.4 the supervisor
 never raises a curve past its own top point and adds nothing to a Fixed speed (owner's request: protection must not go
-to the fans' maximum). Max still means maximum. The macOS minimum also stays, so a curve is still never weaker than
-macOS (`ConfigurableProtectionTests`, `testCriticalReadingJumpsToTheCurveTop`, `testFixedSpeedIsItsOwnCeiling`).
+to the fans' maximum). It never slows a fan that is at its maximum: then the other fans go to maximum too. Max still means
+maximum. The macOS minimum also stays, so a curve is still never weaker than macOS (`ConfigurableProtectionTests`,
+`testTwoCriticalReadingsJumpToTheCurveTop`, `testFixedSpeedIsItsOwnCeiling`, `ProtectionTests`).
 
-By default, thermal limits are judged on 10 s averages: 100 °C for CPU and GPU, 75 °C for SSD and 50 °C for the battery. A single
-CPU or GPU sample at 108 °C or more engages at once and sends a curve to its top point. Otherwise the supervisor adds a
-quarter of each fan's range to what the curve wants, then another quarter every 5 s, up to the curve's top point, until
-the CPU and GPU averages fall below
+These numbers are data per chip (`ChipThermals`). Only the M4 Pro was measured, and any chip that is not listed gets its
+numbers. An M4 Max has higher ones (110 °C, critical 114 °C, last resort 115 °C), because macOS itself lets it run at 105 to
+110 °C under full load. UNVERIFIED on a real M4 Max.
+
+By default, thermal limits are judged on 10 s averages: 100 °C for CPU and GPU, 75 °C for SSD and 50 °C for the battery. Two
+CPU or GPU readings in a row at 108 °C or more engage at once and send a curve to its top point. Otherwise the supervisor adds
+a quarter of each fan's range to what the curve wants, then another quarter every 5 s, up to the curve's top point, while the
+average is at the limit. Once below it, a quarter is taken back every 30 s. It ends when whatever set it off averages below
 92 °C (SSD and battery: 10 °C below their limits). The limits are not read from the system, because no readable system
 limit was found on this hardware. Until 0.2.2 any single sample at 95 °C sent fans to maximum; on an M4 Pro the hottest
 P-core passes that on any short burst of work, so fans went to maximum many times an hour.
@@ -231,9 +278,12 @@ hottest CPU or GPU temperature (`CurveMath.macOSFloor`: fans at their minimum to
 owner's report that macOS keeps fans below half speed at 100 °C, and is UNVERIFIED against a measured firmware curve:
 `tools/probes/fanlog.sh` records one, read-only, for a later revision.
 
-Short spikes are skipped before a curve sees them: the control temperature, and the temperature the floor follows, rise
-only once a value has held for the chosen Response window (3, 10 or 30 s) and fall at once. The supervisor does not use
-this filter.
+While one fan is controlled and another is on Auto, the fan on Auto gets this floor from the helper on Macs that need `Ftst`,
+because that key takes all fans away from macOS.
+
+Short spikes are skipped before a curve sees them: the control temperature rises only once a value has held for the chosen
+Response window (3, 10 or 30 s) and falls at once. The floor does not use this filter but the middle value of the last 15 s,
+whatever the Response, and the supervisor uses neither.
 
 Discharge on adapter has no verified key. If requested, it behaves as inhibit: charging stops and the battery holds.
 The UI does not offer it.

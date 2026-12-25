@@ -13,6 +13,9 @@ final class RawSMCPort: SMCPort, @unchecked Sendable {
     /// On while unverified control is allowed, so an on-device test leaves a record of every write.
     var logsWrites = false
 
+    /// The keys that may be written. None until the fans of this Mac have been found.
+    var allowedKeys: KeyWhitelist?
+
     private let reader: SMCConnection
     private let connection: io_connect_t
 
@@ -42,7 +45,7 @@ final class RawSMCPort: SMCPort, @unchecked Sendable {
     }
 
     func write(_ key: SMCKey, _ bytes: [UInt8]) -> Bool {
-        guard KeyWhitelist.contains(key), let info = info(key), info.size == bytes.count, bytes.count <= 32 else { return false }
+        guard let allowedKeys, allowedKeys.contains(key), let info = info(key), info.size == bytes.count, bytes.count <= 32 else { return false }
         var input = SMCKeyData()
         input.key = key.rawValue
         input.command = Self.commandWriteBytes

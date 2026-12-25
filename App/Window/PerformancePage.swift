@@ -19,17 +19,11 @@ struct PerformancePage: View {
                 Card(fillsHeight: true) { ThroughputDetail(kind: .network, model: store.network) }
                 Card(fillsHeight: true) { ThroughputDetail(kind: .disk, model: store.disk) }
             }
-            EvenGrid(minimum: 220) {
-                Card(fillsHeight: true) { ProcessList(model: store.processes, metric: .cpu) }
-                Card(fillsHeight: true) { ProcessList(model: store.processes, metric: .memory) }
-            }
-            Text("Processes of other users and of the system need root to read, so only your own are listed.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            AppTable(context: context)
         }
         // Every 2 s, like the menu bar: once a second doubled the window's CPU time for little visible gain.
         .sampling([.cpu, .memory, .gpu, .frequency, .network, .disk], every: 2, engine: store.engine)
-        .sampling([.processes], every: 4, engine: store.engine)
+        .sampling([.apps], every: 4, engine: store.engine)
     }
 }
 
@@ -87,11 +81,9 @@ struct CPUDetail: View {
             InfoRows.Item(title: String(localized: "User"), value: Format.percent(current.user)),
             InfoRows.Item(title: String(localized: "System"), value: Format.percent(current.system))
         ]
-        if let usage = current.clusterUsage(.performance) {
-            items.append(.init(title: String(localized: "Performance cores"), value: clusterText(usage, frequency.current?.performanceMHz)))
-        }
-        if let usage = current.clusterUsage(.efficiency) {
-            items.append(.init(title: String(localized: "Efficiency cores"), value: clusterText(usage, frequency.current?.efficiencyMHz)))
+        for kind in CPUCoreKind.allCases {
+            guard let title = kind.title, let usage = current.clusterUsage(kind) else { continue }
+            items.append(.init(title: title, value: clusterText(usage, frequency.current?.coreMHz[kind])))
         }
         // Room is short in the popover, and these change slowly.
         if !compact {
@@ -112,8 +104,8 @@ struct CPUDetail: View {
     }
 }
 
-/// Per-core load, P-cores and E-cores as two labeled groups. Each group's width follows its core count, so every bar has
-/// the same width. Hover a bar for its core and load.
+/// Per-core load, one labeled group per core type. Each group's width follows its core count, so every bar has the same
+/// width. Hover a bar for its core and load.
 private struct CoreBars: View {
     let cores: [CPUCoreLoad]
     var compact = false
@@ -127,10 +119,14 @@ private struct CoreBars: View {
     }
 
     static func groups(_ cores: [CPUCoreLoad]) -> [Group] {
+        let fastest = cores.filter { $0.kind == .superCore }
         let performance = cores.filter { $0.kind == .performance }
         let efficiency = cores.filter { $0.kind == .efficiency }
         let other = cores.filter { $0.kind == .unknown }
         var result: [Group] = []
+        if !fastest.isEmpty {
+            result.append(Group(id: "S", title: String(localized: "S-cores"), prefix: "S", cores: fastest, faded: false))
+        }
         if !performance.isEmpty {
             result.append(Group(id: "P", title: String(localized: "P-cores"), prefix: "P", cores: performance, faded: false))
         }
@@ -173,12 +169,7 @@ private struct CoreGroupView: View {
                     let usage = min(max(core.usage, 0), 1)
                     RoundedRectangle(cornerRadius: 2.5)
                         .fill(.secondary.opacity(0.18))
-                        .overlay(alignment: .bottom) {
-                            // Scaled rather than sized, so a new value redraws the bar without a layout pass.
-                            RoundedRectangle(cornerRadius: 2.5)
-                                .fill(group.faded ? tint.opacity(0.55) : tint)
-                                .scaleEffect(x: 1, y: max(usage, 0.04), anchor: .bottom)
-                        }
+                        .overlay { BarFill(fraction: max(usage, 0.04), color: group.faded ? tint.opacity(0.55) : tint, isUpright: true, radius: 2.5) }
                         .help("\(group.prefix)\(index + 1) · \(Format.percent(usage))")
                 }
             }
@@ -228,19 +219,19 @@ struct MemoryDetail: View {
                 Legend(parts: parts)
                 if compact {
                     InfoRows(items: [
-                        .init(title: String(localized: "Used"), value: "\(Format.gigabytes(current.used)) of \(Format.gigabytes(current.total)) GB"),
-                        .init(title: String(localized: "Pressure"), value: current.pressure.title, color: level == .normal ? nil : LevelColor.color(level, fallback: .secondary))
+                        .init(title: String(localized: "Pressure"), value: current.pressure.title, color: level == .normal ? nil : LevelColor.color(level, fallback: .secondary)),
+                        .init(title: String(localized: "Used"), value: "\(Format.gigabytes(current.used)) of \(Format.gigabytes(current.total)) GB")
                     ])
                 } else {
                     Sparkline(history: model.history, tint: level == .normal ? nil : LevelColor.color(level, fallback: .accentColor), height: 40)
                     InfoRows(items: [
+                        .init(title: String(localized: "Pressure"), value: current.pressure.title, color: level == .normal ? nil : LevelColor.color(level, fallback: .secondary)),
                         .init(title: String(localized: "Used"), value: "\(Format.gigabytes(current.used)) of \(Format.gigabytes(current.total)) GB"),
                         .init(title: String(localized: "App"), value: "\(Format.gigabytes(current.app)) GB"),
                         .init(title: String(localized: "Wired"), value: "\(Format.gigabytes(current.wired)) GB"),
                         .init(title: String(localized: "Compressed"), value: "\(Format.gigabytes(current.compressed)) GB"),
                         .init(title: String(localized: "Cached files"), value: "\(Format.gigabytes(current.cached)) GB"),
-                        .init(title: String(localized: "Swap"), value: "\(Format.gigabytes(current.swapUsed)) GB"),
-                        .init(title: String(localized: "Pressure"), value: current.pressure.title, color: level == .normal ? nil : LevelColor.color(level, fallback: .secondary))
+                        .init(title: String(localized: "Swap"), value: "\(Format.gigabytes(current.swapUsed)) GB")
                     ])
                 }
             }
@@ -273,8 +264,9 @@ struct GPUDetail: View {
 
     private func rows(_ current: GPUSnapshot?) -> [InfoRows.Item] {
         var items: [InfoRows.Item] = []
-        if let renderer = current?.renderer { items.append(.init(title: String(localized: "Renderer"), value: Format.percent(renderer))) }
-        if let tiler = current?.tiler { items.append(.init(title: String(localized: "Tiler"), value: Format.percent(tiler))) }
+        // The two halves of the GPU's work are for those who look for them, on the page.
+        if !compact, let renderer = current?.renderer { items.append(.init(title: String(localized: "Renderer"), value: Format.percent(renderer))) }
+        if !compact, let tiler = current?.tiler { items.append(.init(title: String(localized: "Tiler"), value: Format.percent(tiler))) }
         if let mhz = frequency.current?.gpuMHz { items.append(.init(title: String(localized: "Average frequency"), value: "≈ \(Format.megahertz(mhz))")) }
         return items
     }
@@ -288,6 +280,7 @@ struct ThroughputDetail: View {
     let kind: Kind
     let model: ThroughputModel
     var compact = false
+    @State private var space: DiskSpace?
 
     var body: some View {
         let isNetwork = kind == .network
@@ -295,51 +288,46 @@ struct ThroughputDetail: View {
             HStack(alignment: .center) {
                 SubjectLabel(module: isNetwork ? .network : .disk)
                 Spacer()
-                Text(model.current.map { Format.rate($0.total) } ?? "–")
-                    .font(.system(size: compact ? 18 : 20, weight: .semibold))
-                    .monospacedDigit()
+                if let space {
+                    Text("\(Format.storage(space.free)) free")
+                        .font(.system(size: compact ? 18 : 20, weight: .semibold))
+                        .monospacedDigit()
+                }
+            }
+            // As tall as the cards beside it, whose headers carry a large number.
+            .frame(minHeight: compact ? 29 : 34)
+            if let space {
+                CapsuleBar(fraction: space.usage, tint: space.usage > 0.95 ? LevelColor.color(.critical, fallback: .red) : space.usage > 0.9 ? LevelColor.color(.warning, fallback: .orange) : .secondary)
+                    .help(String(localized: "\(Format.percent(space.usage)) of \(Format.storage(space.total)) used"))
+            }
+            HStack(alignment: .top) {
+                direction(isNetwork ? "arrow.down" : nil, isNetwork ? String(localized: "Download") : String(localized: "Read"), model.current?.incoming)
+                Spacer(minLength: 12)
+                direction(isNetwork ? "arrow.up" : nil, isNetwork ? String(localized: "Upload") : String(localized: "Write"), model.current?.outgoing)
             }
             Sparkline(history: model.history, maximum: nil, height: compact ? 30 : 40)
-            InfoRows(items: [
-                .init(title: isNetwork ? String(localized: "Download") : String(localized: "Read"), value: model.current.map { Format.rate($0.incoming) } ?? "–"),
-                .init(title: isNetwork ? String(localized: "Upload") : String(localized: "Write"), value: model.current.map { Format.rate($0.outgoing) } ?? "–")
-            ])
         }
-    }
-}
-
-struct ProcessList: View {
-    enum Metric {
-        case cpu, memory
-    }
-
-    let model: ProcessModel
-    let metric: Metric
-    var compact = false
-
-    private var rows: [ProcessUsage] {
-        (metric == .cpu ? model.current?.byCPU : model.current?.byMemory) ?? []
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            CardHeader(
-                symbol: "list.bullet",
-                title: metric == .cpu ? String(localized: "Top Processes by CPU") : String(localized: "Top Processes by Memory"),
-                tint: metric == .cpu ? Module.cpu.tint : Module.memory.tint
-            )
-            if rows.isEmpty {
-                Text("Measuring…").foregroundStyle(.secondary)
-            } else {
-                InfoRows(items: rows.map { InfoRows.Item(title: $0.name, value: value($0), color: .primary) })
+        .task {
+            guard !isNetwork else { return }
+            while !Task.isCancelled {
+                space = await Task.detached(priority: .utility) { DiskSpace.read() }.value
+                try? await Task.sleep(for: .seconds(60))
             }
         }
     }
 
-    private func value(_ process: ProcessUsage) -> String {
-        switch metric {
-        case .cpu: "\(Int((process.cpu * 100).rounded()))%"
-        case .memory: "\(Format.gigabytes(process.memory)) GB"
+    /// Two numbers instead of their sum, which answered no question.
+    private func direction(_ symbol: String?, _ title: String, _ rate: Double?) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            HStack(spacing: 4) {
+                if let symbol { Image(systemName: symbol) }
+                Text(title)
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            Text(rate.map(Format.rate) ?? "–").font(.system(size: compact ? 15 : 17, weight: .semibold)).monospacedDigit().lineLimit(1)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
     }
 }

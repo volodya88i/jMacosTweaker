@@ -62,9 +62,7 @@ struct TemperatureRows: View {
                 }
                 .accessibilityElement(children: .combine)
             }
-            if rows.isEmpty {
-                Text("Waiting for sensors…").foregroundStyle(.secondary)
-            }
+            TemperatureNotes(context: context)
         }
     }
 }
@@ -74,11 +72,17 @@ struct TemperatureCard: View {
 
     var body: some View {
         Card(fillsHeight: true) {
-            CardHeader(symbol: "thermometer.medium", title: String(localized: "Temperature"), tint: Module.temperature.tint) {
-                if let hottest = context.store.sensors.summary?.hottest {
-                    Text("Hottest \(Format.temperature(hottest, unit: context.unit))")
+            // Only the header leads to the page, because the chart below reads values while the mouse is held.
+            Button { context.openWindow(.sensors) } label: {
+                CardHeader(symbol: "thermometer.medium", title: String(localized: "Temperature"), tint: Module.temperature.tint) {
+                    if let hottest = context.store.sensors.summary?.hottest {
+                        Text("Hottest \(Format.temperature(hottest, unit: context.unit))")
+                    }
                 }
+                .contentShape(.rect)
             }
+            .buttonStyle(UndimmedButtonStyle())
+            .help(String(localized: "Open Sensors"))
             TemperatureRows(context: context)
             Spacer(minLength: 4)
             TemperatureChart(context: context, height: 54, showsLegend: false)
@@ -129,12 +133,22 @@ struct TemperatureChart: View {
     var body: some View {
         let sensors = context.store.sensors
         let areas = TemperatureArea.allCases.filter { sensors.areaHistory[$0] != nil }
+        let scale = Scale(sensors, areas)
+        let count = sensors.summaryTimes.count, total = sensors.summaryTimes.total
+        let histories = areas.compactMap { area in sensors.areaHistory[area].map { (color: NSColor(Self.color(area)), values: $0) } }
+        let bottom = Double(scale?.bottom ?? 0), top = Double(scale?.top ?? 1)
         VStack(alignment: .leading, spacing: 8) {
             if showsLegend { legend(areas, sensors) }
+            ZStack {
+                // The lines only move up and down, when the range changes. The curves also move along with time.
+                GraphPicture(newest: 0, across: 1, bottom: bottom, top: top) { Self.drawGrid(in: $0, size: $1, scale: scale) }
+                GraphPicture(newest: total, across: GraphSpace.across(count), bottom: bottom, top: top) {
+                    Self.drawCurves(in: $0, size: $1, histories: histories, count: count, scale: scale)
+                }
+            }
             // The ruler is a view of its own on top. The curves below are not drawn again while the pointer moves.
-            Canvas { graphics, size in draw(in: &graphics, size: size, sensors: sensors, areas: areas) }
-                .overlay { TemperatureRuler(context: context, areas: areas) }
-                .frame(height: height)
+            .overlay { TemperatureRuler(context: context, areas: areas) }
+            .frame(height: height)
         }
         .zIndex(1)
         .accessibilityElement(children: .ignore)
@@ -155,40 +169,44 @@ struct TemperatureChart: View {
         }
     }
 
-    private func draw(in graphics: inout GraphicsContext, size: CGSize, sensors: SensorsModel, areas: [TemperatureArea]) {
-        guard let scale = Scale(sensors, areas) else { return }
+    private static func drawGrid(in context: CGContext, size: CGSize, scale: Scale?) {
+        guard let scale else { return }
         for line in stride(from: scale.bottom, through: scale.top, by: 10) {
-            var grid = Path()
-            grid.move(to: CGPoint(x: 0, y: scale.y(line, size.height)))
-            grid.addLine(to: CGPoint(x: size.width, y: scale.y(line, size.height)))
-            graphics.stroke(grid, with: .color(.secondary.opacity(0.2)), lineWidth: 0.5)
+            context.move(to: CGPoint(x: 0, y: scale.y(line, size.height)))
+            context.addLine(to: CGPoint(x: size.width, y: scale.y(line, size.height)))
         }
-        let count = sensors.summaryTimes.count
-        guard count > 1 else { return }
-        let step = size.width / CGFloat(count - 1)
-        for area in areas {
-            guard let history = sensors.areaHistory[area] else { continue }
-            var path = Path()
+        context.setStrokeColor(NSColor.secondaryLabelColor.faded(0.2).cgColor)
+        context.setLineWidth(0.5)
+        context.strokePath()
+    }
+
+    private static func drawCurves(in context: CGContext, size: CGSize, histories: [(color: NSColor, values: History)], count: Int, scale: Scale?) {
+        guard let scale, count > 1 else { return }
+        context.setLineWidth(1.5)
+        context.setLineCap(.round)
+        context.setLineJoin(.round)
+        for history in histories {
             var drawing = false
-            var position = count - history.count
-            history.forEach { value in
+            var position = count - history.values.count
+            history.values.forEach { value in
                 defer { position += 1 }
                 guard !value.isNaN else {
                     drawing = false
                     return
                 }
-                let point = CGPoint(x: CGFloat(position) * step, y: scale.y(value, size.height))
-                if drawing { path.addLine(to: point) } else { path.move(to: point) }
+                let point = CGPoint(x: GraphSpace.x(position, of: count, width: size.width), y: scale.y(value, size.height))
+                if drawing { context.addLine(to: point) } else { context.move(to: point) }
                 drawing = true
             }
-            graphics.stroke(path, with: .color(Self.color(area)), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+            context.setStrokeColor(history.color.cgColor)
+            context.strokePath()
         }
     }
 }
 
 // MARK: Fans
 
-/// One fan, the way a fan utility shows it: mode, big speed, a bar against the maximum, and the hardware limits.
+/// One fan, the way a fan utility shows it: mode, big speed, and a bar between the limits written under its ends.
 struct FanTile: View {
     let fan: FanSnapshot
     let controlled: Bool
@@ -198,9 +216,7 @@ struct FanTile: View {
     var body: some View {
         VStack(alignment: .leading, spacing: compact ? 6 : 8) {
             HStack(spacing: 6) {
-                // Not animated: a spinning icon would redraw constantly, and this app must stay light on the Mac.
-                Image(systemName: "fan")
-                    .foregroundStyle(.secondary)
+                WhileVisible { SpinningFan(share: fan.actualRPM > 0 ? Self.fraction(fan) : nil, isVisible: $0) }
                 Text("Fan \(fan.index + 1)").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
                 Spacer(minLength: 4)
                 if controlled {
@@ -214,7 +230,7 @@ struct FanTile: View {
             } else {
                 BigValue(value: Format.rpm(fan.actualRPM), unit: "rpm", size: compact ? 24 : 28)
             }
-            CapsuleBar(fraction: fan.maximumRPM > 0 ? fan.actualRPM / fan.maximumRPM : 0)
+            CapsuleBar(fraction: Self.fraction(fan))
             HStack {
                 Text("Min \(Format.rpm(fan.minimumRPM))")
                 Spacer()
@@ -229,6 +245,12 @@ struct FanTile: View {
             .monospacedDigit()
         }
         .accessibilityElement(children: .combine)
+    }
+
+    /// Between the slowest and the highest speed, like the labels. A turning fan always shows a little, a stopped one nothing.
+    static func fraction(_ fan: FanSnapshot) -> Double {
+        guard fan.actualRPM > 0, fan.maximumRPM > fan.minimumRPM else { return 0 }
+        return max((fan.actualRPM - fan.minimumRPM) / (fan.maximumRPM - fan.minimumRPM), 0.001)
     }
 }
 
@@ -284,8 +306,11 @@ enum BatteryText {
     }
 
     static func symbol(_ battery: BatterySnapshot) -> String {
-        if battery.state == .charging { return "battery.100percent.bolt" }
-        switch battery.percent {
+        battery.state == .charging ? "battery.100percent.bolt" : symbol(percent: battery.percent)
+    }
+
+    static func symbol(percent: Int) -> String {
+        switch percent {
         case ..<13: return "battery.0percent"
         case ..<38: return "battery.25percent"
         case ..<63: return "battery.50percent"
@@ -314,6 +339,7 @@ struct BatteryHero: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center, spacing: 12) {
                 Image(systemName: BatteryText.symbol(battery))
+                    .contentTransition(.symbolEffect(.replace))
                     .font(.system(size: compact ? 26 : 34))
                     .foregroundStyle(level == .normal ? (battery.state == .charging ? Color.green : .primary) : LevelColor.color(level, fallback: .primary))
                     .symbolRenderingMode(.hierarchical)
@@ -333,6 +359,7 @@ struct BatteryHero: View {
                 marker: limit.flatMap { $0 < 100 ? Double($0) / 100 : nil }
             )
         }
+        .motion(Motion.layout, value: battery.state)
         .accessibilityElement(children: .combine)
     }
 }
@@ -340,39 +367,44 @@ struct BatteryHero: View {
 /// Where the power goes: adapter, Mac and battery, with watts on each path.
 struct PowerFlowView: View {
     let flow: PowerFlow
+    var percent: Int?
 
     var body: some View {
         switch flow {
         case let .onBattery(system):
             HStack(spacing: 0) {
-                node("battery.75percent", String(localized: "Battery"))
-                arrow(Format.watts(system))
+                node(percent.map { BatteryText.symbol(percent: $0) } ?? "battery.75percent", String(localized: "Battery"))
+                arrow(system)
                 node("laptopcomputer", String(localized: "Mac"))
             }
         case let .adapterCharging(adapter, system, battery):
             HStack(spacing: 0) {
                 node("powerplug.fill", String(localized: "Adapter"), detail: Format.watts(adapter))
-                arrow(Format.watts(system))
+                arrow(system)
                 node("laptopcomputer", String(localized: "Mac"))
-                arrow(Format.watts(battery))
+                arrow(battery, color: .green)
                 node("battery.100percent.bolt", String(localized: "Battery"), color: .green)
             }
         case let .adapterOnly(adapter, system):
             HStack(spacing: 0) {
                 node("powerplug.fill", String(localized: "Adapter"), detail: Format.watts(adapter))
-                arrow(Format.watts(system))
+                arrow(system)
                 node("laptopcomputer", String(localized: "Mac"))
-                arrow(String(localized: "0 W"), dim: true)
-                node("battery.100percent", String(localized: "Battery"), dim: true)
+                arrow(0)
+                node(percent.map { BatteryText.symbol(percent: $0) } ?? "battery.100percent", String(localized: "Battery"), dim: true)
             }
         case let .batteryAssist(adapter, system, battery):
             HStack(spacing: 0) {
                 node("powerplug.fill", String(localized: "Adapter"), detail: Format.watts(adapter))
-                arrow(Format.watts(adapter))
+                arrow(adapter)
                 node("laptopcomputer", String(localized: "Mac"), detail: Format.watts(system))
-                arrow(Format.watts(battery), reversed: true, color: .orange)
+                arrow(battery, reversed: true, color: .orange)
                 node("battery.50percent", String(localized: "Battery"), color: .orange)
             }
+        case .desktop:
+            EmptyView() // Shown only with a battery.
+        case .notPublished:
+            InlineNotice(text: String(localized: "This Mac does not report where its power goes."))
         case .inconsistent:
             InlineNotice(text: String(localized: "Power figures do not add up right now, so none are shown. This is normal for about 30 seconds after plugging in."))
         }
@@ -391,14 +423,15 @@ struct PowerFlowView: View {
         .frame(minWidth: 58)
     }
 
-    private func arrow(_ watts: String, reversed: Bool = false, dim: Bool = false, color: Color? = nil) -> some View {
+    private func arrow(_ watts: Double, reversed: Bool = false, color: Color? = nil) -> some View {
         VStack(spacing: 2) {
-            Text(watts).font(.caption.weight(.medium)).monospacedDigit().foregroundStyle(color ?? .primary)
-            Image(systemName: reversed ? "arrow.left" : "arrow.right")
-                .font(.caption)
-                .foregroundStyle(color ?? .secondary)
+            Text(watts == 0 ? String(localized: "0 W") : Format.watts(watts))
+                .font(.caption.weight(.medium)).monospacedDigit().foregroundStyle(color == .orange ? .orange : .primary)
+            WhileVisible { PowerStream(watts: watts, isReversed: reversed, color: color.map { NSColor($0) } ?? .secondaryLabelColor, isVisible: $0) }
+                .frame(maxWidth: 150)
+                .accessibilityHidden(true)
         }
-        .opacity(dim ? 0.45 : 1)
+        .opacity(watts == 0 ? 0.45 : 1)
         .frame(maxWidth: .infinity)
         .padding(.bottom, 14)
     }
@@ -427,13 +460,13 @@ struct BatteryCard: View {
         let model = context.store.battery
         if let battery = model.current {
             Card(fillsHeight: true) {
-                CardHeader(symbol: "battery.75percent", title: String(localized: "Battery"), tint: Module.battery.tint) {
-                    if let health = battery.health { Text("Capacity \(Format.percent(health))") }
+                CardHeader(symbol: BatteryText.symbol(battery), title: String(localized: "Battery"), tint: Module.battery.tint) {
+                    if let health = battery.health { Text("Maximum capacity \(Format.percent(health))") }
                 }
                 BatteryHero(model: model, battery: battery, limit: context.control.nativeChargeLimit)
                 Spacer(minLength: 0)
                 Divider()
-                PowerFlowView(flow: model.flow ?? battery.flow)
+                PowerFlowView(flow: model.flow ?? battery.flow, percent: battery.percent)
                 AccessoryRows(model: model)
             }
         }

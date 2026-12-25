@@ -206,33 +206,57 @@ public struct Lenient<Value: Decodable>: Decodable {
 public struct EnergyRecord: Codable, Hashable, Sendable {
     public var applied: EnergyMode
     public var originals: [PowerSource: EnergyMode]
+    /// Where the mode has arrived: the helper said so, or it was there already. The rest is asked for again. A mode that
+    /// differs after that was changed by the owner, and stays.
+    public var confirmed: Set<PowerSource>
 
-    public init(applied: EnergyMode, originals: [PowerSource: EnergyMode]) {
+    /// Without `confirmed`, everything has arrived.
+    public init(applied: EnergyMode, originals: [PowerSource: EnergyMode], confirmed: Set<PowerSource>? = nil) {
         self.applied = applied
         self.originals = originals
+        self.confirmed = confirmed ?? Set(originals.keys)
     }
+
+    /// Records from version 0.3.4 and earlier do not say what has arrived.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(
+            applied: container.decode(EnergyMode.self, forKey: .applied),
+            originals: container.decode([PowerSource: EnergyMode].self, forKey: .originals),
+            confirmed: container.decodeIfPresent(Set<PowerSource>.self, forKey: .confirmed)
+        )
+    }
+
+    public var isConfirmed: Bool { confirmed.isSuperset(of: originals.keys) }
 }
 
 /// The steps from the energy modes set now to the ones wanted, and what to remember for the way back.
 public struct EnergyPlan: Hashable, Sendable {
     public var requests: [EnergyRequest] = []
+    /// To be written before the requests are sent. Each one that succeeds is then added to `confirmed`.
     public var record: EnergyRecord?
 
     public init(wanted: EnergyMode?, record: EnergyRecord?, current: [PowerSource: EnergyMode]) {
-        // Already done. A mode that differs now was changed by the owner in System Settings, and stays.
-        if let wanted, let record, record.applied == wanted {
-            self.record = record
-            return
-        }
         var originals: [PowerSource: EnergyMode] = [:]
+        var confirmed: Set<PowerSource> = []
         for source in PowerSource.allCases {
+            // Already done. A mode that differs now was changed by the owner in System Settings, and stays.
+            if let record, record.applied == wanted, record.confirmed.contains(source) {
+                originals[source] = record.originals[source]
+                confirmed.insert(source)
+                continue
+            }
             guard let now = current[source] else { continue }
             // Only a mode still as the scenario left it goes back to the original.
             let own = record.flatMap { now == $0.applied ? $0.originals[source] : nil } ?? now
             originals[source] = own
             let target = wanted ?? own
-            if target != now { requests.append(EnergyRequest(source: source, mode: target)) }
+            if target == now {
+                confirmed.insert(source)
+            } else {
+                requests.append(EnergyRequest(source: source, mode: target))
+            }
         }
-        self.record = wanted.map { EnergyRecord(applied: $0, originals: originals) }
+        self.record = wanted.map { EnergyRecord(applied: $0, originals: originals, confirmed: confirmed) }
     }
 }

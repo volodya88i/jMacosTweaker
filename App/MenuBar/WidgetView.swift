@@ -121,14 +121,14 @@ final class WidgetView: NSView {
         case .text:
             break
         case .iconValue:
-            drawIcon(entry.content.module, in: NSRect(x: rect.minX, y: rect.midY - 8, width: 16, height: 16), color: textColor)
+            drawIcon(Self.symbol(entry.content), in: NSRect(x: rect.minX, y: rect.midY - 8, width: 16, height: 16), color: textColor)
             textRect.origin.x += 18
             textRect.size.width -= 18
         case .bar:
             drawBar(entry.content.fraction ?? 0, in: NSRect(x: rect.maxX - 4, y: rect.midY - 8, width: 4, height: 16), color: lineColor)
             textRect.size.width -= 9
         case .sparkline:
-            drawSparkline(entry.history, in: NSRect(x: rect.maxX - Self.graphWidth, y: rect.midY - 8, width: Self.graphWidth, height: 16), color: lineColor)
+            drawSparkline(entry.history, range: Self.range(entry.content.module, entry.history), in: NSRect(x: rect.maxX - Self.graphWidth, y: rect.midY - 8, width: Self.graphWidth, height: 16), color: lineColor)
             textRect.size.width -= Self.graphWidth + 5
         case .gauge:
             let origin = NSPoint(x: rect.maxX - Self.gaugeSize, y: rect.midY - Self.gaugeSize / 2)
@@ -160,8 +160,24 @@ final class WidgetView: NSView {
         )
     }
 
-    private func drawIcon(_ module: Module, in rect: NSRect, color: NSColor) {
-        guard let base = NSImage(systemSymbolName: module.symbol, accessibilityDescription: nil) else { return }
+    /// The battery's own symbol shows how full it is.
+    static func symbol(_ content: WidgetContent) -> String {
+        guard content.module == .battery, let fraction = content.fraction else { return content.module.symbol }
+        return BatteryText.symbol(percent: Int((fraction * 100).rounded()))
+    }
+
+    /// Percentages and temperatures keep one scale. Scaled to their own maximum, an idle Mac drew the same tall graph as a
+    /// busy one.
+    static func range(_ module: Module, _ history: [Float]) -> ClosedRange<Float> {
+        switch module {
+        case .cpu, .memory, .gpu: 0...100
+        case .temperature: 30...110
+        case .fans, .battery, .power, .network, .disk: 0...max(history.max() ?? 1, 1)
+        }
+    }
+
+    private func drawIcon(_ symbol: String, in rect: NSRect, color: NSColor) {
+        guard let base = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) else { return }
         let configured = base.withSymbolConfiguration(.init(pointSize: 12, weight: .regular)) ?? base
         let tinted = NSImage(size: configured.size, flipped: false) { bounds in
             configured.draw(in: bounds)
@@ -180,14 +196,13 @@ final class WidgetView: NSView {
         NSRect(x: rect.minX, y: rect.minY, width: rect.width, height: rect.height * min(max(fraction, 0), 1)).fill()
     }
 
-    private func drawSparkline(_ history: [Float], in rect: NSRect, color: NSColor) {
+    private func drawSparkline(_ history: [Float], range: ClosedRange<Float>, in rect: NSRect, color: NSColor) {
         guard history.count > 1 else { return }
-        let top = max(history.max() ?? 1, 1)
         let path = NSBezierPath()
         path.lineWidth = 1
         let step = rect.width / CGFloat(history.count - 1)
         for (index, value) in history.enumerated() {
-            let point = NSPoint(x: rect.minX + CGFloat(index) * step, y: rect.minY + 0.5 + CGFloat(value / top) * (rect.height - 1))
+            let point = NSPoint(x: rect.minX + CGFloat(index) * step, y: rect.minY + 0.5 + CGFloat((min(max(value, range.lowerBound), range.upperBound) - range.lowerBound) / (range.upperBound - range.lowerBound)) * (rect.height - 1))
             if index == 0 { path.move(to: point) } else { path.line(to: point) }
         }
         color.setStroke()

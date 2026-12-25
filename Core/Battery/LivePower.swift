@@ -80,13 +80,16 @@ public enum LivePowerMath {
 /// `Port-USB-C@n`. Other accessory kinds, and other Macs, are not verified. Missing keys mean no rows.
 public final class LivePowerReader: LivePowerReading, @unchecked Sendable {
     private let smc: any SMCReading
+    private let order: SMCByteOrder
     private let ports: [Int]
     private let lock = NSLock()
     private var names: [Int: String] = [:]
 
-    public init?(smc: any SMCReading) {
+    /// - Parameter batteryMillivolts: the battery's voltage from the registry.
+    public init?(smc: any SMCReading, batteryMillivolts: Int?) {
         guard smc.hasKey("PDTR"), smc.hasKey("B0AV"), smc.hasKey("B0AC"), smc.hasKey("AC-W") else { return nil }
         self.smc = smc
+        order = (try? smc.read("B0AV")).map { SMCByteOrder.ofBattery(voltage: $0.bytes, millivolts: batteryMillivolts) } ?? .little
         ports = (1...4).filter { port in
             ["JV", "JI"].allSatisfy { suffix in SMCKey(string: "D\(port)\(suffix)").map(smc.hasKey) ?? false }
                 && (SMCKey(string: "AP\(port)S").map(smc.hasKey) ?? false)
@@ -94,11 +97,16 @@ public final class LivePowerReader: LivePowerReading, @unchecked Sendable {
     }
 
     public func sample() -> LivePowerSnapshot? {
-        guard let adapter = smc.number("PDTR"), let millivolts = smc.number("B0AV"), let milliamps = smc.number("B0AC"),
+        guard let adapter = smc.number("PDTR"), let millivolts = battery("B0AV"), let milliamps = battery("B0AC"),
               let presence = smc.number("AC-W") else { return nil }
         // `AC-W` read -1 with no adapter and 4 with the 96 W adapter.
         let flow = LivePowerMath.flow(adapterPresent: presence >= 0, adapterWatts: adapter, batteryVolts: millivolts / 1000, batteryAmps: milliamps / 1000)
         return LivePowerSnapshot(flow: flow, accessories: ports.compactMap(accessory))
+    }
+
+    private func battery(_ key: SMCKey) -> Double? {
+        guard let raw = try? smc.read(key) else { return nil }
+        return SMCCodec.decodeNumber(bytes: raw.bytes, type: raw.info.type, order: order)
     }
 
     private func accessory(port: Int) -> AccessoryPower? {
@@ -130,5 +138,28 @@ public final class LivePowerReader: LivePowerReading, @unchecked Sendable {
         // An unnamed device is remembered too, so the search does not repeat every second.
         lock.withLock { names[port] = found ?? "" }
         return found
+    }
+}
+
+/// Power use of a Mac without a battery. `PSTR` is the whole Mac and `PDTR` what comes in from the power supply. A Mac
+/// Studio has both but leaves them at 0, and publishes `PD0R` (github.com/vladkens/macmon).
+public final class DesktopPowerReader: LivePowerReading, @unchecked Sendable {
+    private let smc: any SMCReading
+    private let keys: [SMCKey]
+
+    /// Nil when this Mac publishes no figure.
+    public init?(smc: any SMCReading) {
+        self.smc = smc
+        keys = ["PSTR", "PDTR", "PD0R"].filter(smc.hasKey)
+        guard watts != nil else { return nil }
+    }
+
+    /// A running Mac always uses power, so 0 means that the key is not in use here. An Intel Mac Pro can draw 1400 W.
+    private var watts: Double? {
+        keys.lazy.compactMap(smc.number).first { $0 > 0 && $0 < 2000 }
+    }
+
+    public func sample() -> LivePowerSnapshot? {
+        watts.map { LivePowerSnapshot(flow: .desktop(systemWatts: $0), accessories: []) }
     }
 }

@@ -19,13 +19,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #endif
         return .standard
     }
+
+    /// A run with settings of its own keeps its history in memory, unless `--history <file>` names one.
+    private static var historyFile: URL? {
+        #if DEBUG
+        let arguments = CommandLine.arguments
+        if let flag = arguments.firstIndex(of: "--history"), arguments.indices.contains(flag + 1) { return URL(fileURLWithPath: arguments[flag + 1]) }
+        if arguments.contains("--settings-suite") { return nil }
+        #endif
+        return InsightModel.defaultFile
+    }
+
     private lazy var store = MonitorStore(readers: HardwareFactory.makeReaders())
     private lazy var control = ControlModel(settings: settings, store: store)
     private lazy var updates = UpdateChecker(settings: settings, defaults: AppDelegate.settingsDefaults)
     private lazy var tweaks = TweaksModel(control: control, defaults: AppDelegate.settingsDefaults)
     private lazy var scenarios = ScenarioModel(settings: settings, control: control, tweaks: tweaks, defaults: AppDelegate.settingsDefaults)
+    private lazy var insight = InsightModel(settings: settings, monitor: store, control: control, historyFile: AppDelegate.historyFile)
     private lazy var context = AppContext(
-        settings: settings, store: store, control: control, updates: updates, tweaks: tweaks, scenarios: scenarios
+        settings: settings, store: store, control: control, updates: updates, tweaks: tweaks, scenarios: scenarios, insight: insight
     )
     private lazy var alerts = AlertManager(settings: settings, store: store)
     private let panels = PanelController()
@@ -36,7 +48,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         applyAppearance()
-        NSApp.mainMenu = Self.makeMainMenu()
+        MainMenu.install(pages: WindowSection.inOrder.filter { $0 != .settings && context.isAvailable($0) })
         context.openWindow = { [weak self] section in self?.showWindow(section) }
         context.closePanel = { [weak self] in self?.panels.close() }
 
@@ -48,12 +60,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         self.menuBar = menuBar
         menuBar.onFitChanged = { [weak self] hidden in self?.context.modulesHiddenByMenuBar = hidden }
-        store.onBatch = { [weak self, weak menuBar] _ in
+        store.onBatch = { [weak self, weak menuBar] batch in
             menuBar?.refresh()
+            self?.insight.apply(batch)
             self?.alerts.evaluate()
             self?.control.powerSourceChanged()
         }
         menuBar.settingsChanged()
+        alerts.explanation = { [weak self] in self?.insight.explanation }
         alerts.chargeLimit = { [weak self] in self?.control.nativeChargeLimit }
         alerts.settingsChanged()
         updates.settingsChanged()
@@ -61,6 +75,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         scenarios.start()
         control.start()
         tweaks.efficiency.restart()
+        insight.activeScenarios = { [weak self] in self?.scenarios.active.map(\.name) ?? [] }
+        insight.settingsChanged()
+        insight.didStart()
+        LoginItem.registerIfWanted()
         trackSettings()
         installSystemObservers()
         if settings.showsOnboarding {
@@ -71,46 +89,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #endif
     }
 
-    /// Copy, paste and window shortcuts are handled through the main menu, so without it they do nothing.
-    private static func makeMainMenu() -> NSMenu {
-        func menu(_ title: String, _ items: [NSMenuItem]) -> NSMenuItem {
-            let holder = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-            let submenu = NSMenu(title: title)
-            items.forEach(submenu.addItem)
-            holder.submenu = submenu
-            return holder
-        }
-        func item(_ title: String, _ action: Selector, _ key: String) -> NSMenuItem {
-            NSMenuItem(title: title, action: action, keyEquivalent: key)
-        }
-        let main = NSMenu()
-        main.addItem(menu("jMacosTweaker", [
-            item(String(localized: "Hide jMacosTweaker"), #selector(NSApplication.hide(_:)), "h"),
-            .separator(),
-            item(String(localized: "Quit jMacosTweaker"), #selector(NSApplication.terminate(_:)), "q")
-        ]))
-        main.addItem(menu(String(localized: "Edit"), [
-            item(String(localized: "Undo"), Selector(("undo:")), "z"),
-            item(String(localized: "Redo"), Selector(("redo:")), "Z"),
-            .separator(),
-            item(String(localized: "Cut"), #selector(NSText.cut(_:)), "x"),
-            item(String(localized: "Copy"), #selector(NSText.copy(_:)), "c"),
-            item(String(localized: "Paste"), #selector(NSText.paste(_:)), "v"),
-            item(String(localized: "Select All"), #selector(NSText.selectAll(_:)), "a")
-        ]))
-        let sidebar = item(String(localized: "Toggle Sidebar"), #selector(toggleSidebarFromMenu), "s")
-        sidebar.keyEquivalentModifierMask = [.control, .command]
-        main.addItem(menu(String(localized: "View"), [sidebar]))
-        main.addItem(menu(String(localized: "Window"), [
-            item(String(localized: "Minimize"), #selector(NSWindow.performMiniaturize(_:)), "m"),
-            item(String(localized: "Close"), #selector(NSWindow.performClose(_:)), "w")
-        ]))
-        return main
-    }
-
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         showWindow(context.section)
         return true
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        control.appBecameActive()
     }
 
     /// The helper takes care of fans and charging itself. Apps on the efficiency cores would stay there until they quit.
@@ -119,24 +104,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// An energy mode set by a scenario belongs to macOS and would outlast this app, so quitting waits for it to be put
-    /// back, for 3 s at most. If that fails it happens at the next launch.
+    /// back, for 3 s at most. If that fails it happens at the next launch. The last minute of the history is written too.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard scenarios.mustRestoreEnergy else { return .terminateNow }
-        var answered = false
-        func answer() {
-            guard !answered else { return }
-            answered = true
-            sender.reply(toApplicationShouldTerminate: true)
-        }
         Task {
-            await scenarios.restoreEnergy()
-            answer()
+            await insight.willQuit()
+            if scenarios.mustRestoreEnergy { await scenarios.restoreEnergy() }
+            answerTermination()
         }
-        Task {
-            try? await Task.sleep(for: .seconds(3))
-            answer()
-        }
+        // A timer, not a task: it fires even if something blocks the main queue, so quitting can never hang.
+        let limit = Timer(timeInterval: 3, repeats: false) { [weak self] _ in MainActor.assumeIsolated { self?.answerTermination() } }
+        RunLoop.main.add(limit, forMode: .common)
         return .terminateLater
+    }
+
+    private var terminationAnswered = false
+
+    private func answerTermination() {
+        guard !terminationAnswered else { return }
+        terminationAnswered = true
+        NSApp.reply(toApplicationShouldTerminate: true)
     }
 
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
@@ -154,6 +140,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.control.settingsChanged()
                 self.updates.settingsChanged()
                 self.scenarios.settingsChanged()
+                self.insight.settingsChanged()
                 self.trackSettings()
             }
         }
@@ -163,7 +150,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func applyAppearance() {
         let wanted: NSAppearance.Name? = switch settings.stored.appearance {
         case .system: nil
-        case .dark, .darker, .oled: .darkAqua
+        case .dark, .darker: .darkAqua
         case .light: .aqua
         }
         guard NSApp.appearance?.name != wanted else { return }
@@ -186,17 +173,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func showContextMenu(_ button: NSStatusBarButton) {
         let menu = NSMenu()
-        let open = NSMenuItem(title: String(localized: "Open jMacosTweaker"), action: #selector(openFromMenu), keyEquivalent: "")
+        let open = NSMenuItem(title: String(localized: "Open Gliese"), action: #selector(openFromMenu), keyEquivalent: "")
         open.target = self
         menu.addItem(open)
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: String(localized: "Quit"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         NSMenu.popUpContextMenu(menu, with: NSApp.currentEvent ?? NSEvent(), for: button)
-    }
-
-    /// Reached through the responder chain, whose last stop is the app's delegate.
-    @objc private func toggleSidebarFromMenu() {
-        context.toggleSidebar()
     }
 
     @objc private func openFromMenu() {
@@ -206,16 +188,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func installSystemObservers() {
         let engine = store.engine
         let workspace = NSWorkspace.shared.notificationCenter
-        func pause(on name: Notification.Name, paused: Bool) {
+        func on(_ name: Notification.Name, _ change: @escaping @Sendable (SamplingEngine) async -> Void) {
             let token = workspace.addObserver(forName: name, object: nil, queue: nil) { _ in
-                Task { await engine.setPaused(paused) }
+                Task { await change(engine) }
             }
             observers.append((workspace, token))
         }
-        pause(on: NSWorkspace.willSleepNotification, paused: true)
-        pause(on: NSWorkspace.didWakeNotification, paused: false)
-        pause(on: NSWorkspace.screensDidSleepNotification, paused: true)
-        pause(on: NSWorkspace.screensDidWakeNotification, paused: false)
+        on(NSWorkspace.willSleepNotification) { await $0.setPaused(true) }
+        on(NSWorkspace.didWakeNotification) {
+            await $0.setPaused(false)
+            await $0.setDisplaysAsleep(false)
+        }
+        // With only the display off, alerts go on.
+        on(NSWorkspace.screensDidSleepNotification) { await $0.setDisplaysAsleep(true) }
+        on(NSWorkspace.screensDidWakeNotification) { await $0.setDisplaysAsleep(false) }
+        for (name, isSleep) in [(NSWorkspace.willSleepNotification, true), (NSWorkspace.didWakeNotification, false)] {
+            let token = workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { isSleep ? self?.insight.willSleep() : self?.insight.didWake() }
+            }
+            observers.append((workspace, token))
+        }
 
         let local = NotificationCenter.default
         for name in [Notification.Name.NSProcessInfoPowerStateDidChange, ProcessInfo.thermalStateDidChangeNotification] {
@@ -250,5 +242,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let engine = store.engine
         Task { await engine.expedite(.battery) }
         scenarios.conditionsMayHaveChanged()
+    }
+}
+
+// MARK: Main menu
+
+extension AppDelegate: MainMenu.Actions, NSMenuItemValidation {
+    func showAbout(_ sender: Any?) {
+        NSApp.orderFrontStandardAboutPanel(sender)
+    }
+
+    func showSettings(_ sender: Any?) {
+        showWindow(.settings)
+    }
+
+    func showPage(_ sender: NSMenuItem) {
+        guard let page = Self.page(of: sender) else { return }
+        showWindow(page)
+    }
+
+    func toggleSidebarFromMenu(_ sender: Any?) {
+        context.toggleSidebar()
+    }
+
+    func openHelp(_ sender: Any?) {
+        NSWorkspace.shared.open(ProjectLinks.help)
+    }
+
+    func reportIssue(_ sender: Any?) {
+        NSWorkspace.shared.open(ProjectLinks.issues)
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if let page = Self.page(of: menuItem) { menuItem.state = page == context.section ? .on : .off }
+        return true
+    }
+
+    private static func page(of item: NSMenuItem) -> WindowSection? {
+        (item.representedObject as? String).flatMap(WindowSection.init(rawValue:))
+    }
+}
+
+extension NSApplication {
+    /// Quits from inside a task. `terminate` waits in place for `applicationShouldTerminate` to be answered. Started from
+    /// a task, that wait would hold the main queue, which is what the answer has to run on.
+    func quitFromTask() {
+        RunLoop.main.perform(inModes: [.common]) { MainActor.assumeIsolated { NSApp.terminate(nil) } }
     }
 }

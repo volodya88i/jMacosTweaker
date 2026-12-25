@@ -14,7 +14,8 @@ public enum SampleSource: String, CaseIterable, Hashable, Sendable {
     case power
     case network
     case disk
-    case processes
+    /// Energy, CPU and GPU per app.
+    case apps
 }
 
 /// A request to sample some sources at a given interval, held for as long as something is visible.
@@ -33,6 +34,17 @@ public struct SampleDemand: Hashable, Sendable {
 public struct SamplePlan: Sendable {
     public private(set) var intervals: [SampleSource: TimeInterval] = [:]
     private var nextDue: [SampleSource: TimeInterval] = [:]
+    private var lastRead: [SampleSource: TimeInterval] = [:]
+    /// When a source that is starting over gets back in step with the others.
+    private var resume: [SampleSource: TimeInterval] = [:]
+
+    /// Sources whose value is the change since the last read. After a pause it would be an average over the whole pause,
+    /// shown as if it were the load right now.
+    static let rates: Set<SampleSource> = [.cpu, .frequency, .network, .disk, .apps]
+    /// Apps are shown as an average over many seconds anyway, and the history needs every one of them.
+    static let longestSpan: [SampleSource: TimeInterval] = [.apps: 30]
+    /// The span a rate is measured over the first time.
+    static let warmUp: TimeInterval = 0.5
 
     public let coalesceWindow: TimeInterval
 
@@ -52,6 +64,7 @@ public struct SamplePlan: Sendable {
         fresh = Self.aligned(fresh)
         for source in nextDue.keys where fresh[source] == nil {
             nextDue[source] = nil
+            resume[source] = nil
         }
         for (source, interval) in fresh {
             if let old = intervals[source], let due = nextDue[source], interval >= old {
@@ -85,9 +98,27 @@ public struct SamplePlan: Sendable {
         var due = Set<SampleSource>()
         for (source, time) in nextDue where time <= now + coalesceWindow {
             due.insert(source)
-            nextDue[source] = now + (intervals[source] ?? 1)
+            let next = now + (intervals[source] ?? 1)
+            let step = resume.removeValue(forKey: source) ?? next
+            nextDue[source] = step > now + coalesceWindow ? min(step, next) : next
         }
         return due
+    }
+
+    /// The due sources whose last read is too long ago to measure a rate from. Reading them now only starts them over, so
+    /// they come due again after `warmUp`.
+    public mutating func restart(_ due: Set<SampleSource>, now: TimeInterval) -> Set<SampleSource> {
+        var stale = Set<SampleSource>()
+        for source in due.intersection(Self.rates) {
+            let interval = intervals[source] ?? 1
+            if now - (lastRead[source] ?? -.infinity) > max(interval * 3, Self.longestSpan[source] ?? 0) {
+                stale.insert(source)
+                resume[source] = nextDue[source]
+                nextDue[source] = now + min(Self.warmUp, interval)
+            }
+            lastRead[source] = now
+        }
+        return stale
     }
 
     /// Marks a source due now, for event-driven updates such as a power source change.

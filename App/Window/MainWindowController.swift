@@ -18,6 +18,13 @@ final class MainWindowController: NSObject, NSWindowDelegate {
 
     func show() {
         if window == nil { window = makeWindow() }
+        #if DEBUG
+        // A test run beside someone's work must not take the keyboard from them.
+        if CommandLine.arguments.contains("--no-activate") {
+            window?.orderFrontRegardless()
+            return
+        }
+        #endif
         NSApp.setActivationPolicy(.regular)
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate()
@@ -31,14 +38,19 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         controller.sizingOptions = []
         let window = MainWindow(contentViewController: controller)
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
-        window.title = "jMacosTweaker"
+        window.title = "Gliese"
         window.toolbarStyle = .unified
         window.isReleasedWhenClosed = false
         window.setContentSize(NSSize(width: 1080, height: 740))
         window.delegate = self
         window.center()
+        #if DEBUG
         // The frame is kept in the app's own preferences, which a test run with `--settings-suite` must leave alone.
-        if !CommandLine.arguments.contains("--settings-suite") { window.setFrameAutosaveName("main.v2") }
+        let keepsFrame = !CommandLine.arguments.contains("--settings-suite")
+        #else
+        let keepsFrame = true
+        #endif
+        if keepsFrame { window.setFrameAutosaveName("main.v2") }
         growToMinimum(window)
         context.sidebar.windowResized(to: window.frame.width, needed: Tokens.Size.sidebarNeeds)
         addSidebarButton(to: window)
@@ -135,11 +147,11 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         }
     }
 
-    /// Fits what AppKit draws itself to the Darker and OLED colors: the window behind the page, and the title bar over
-    /// Sensors. The list there does not scroll under the title bar, so that gets an opaque fill, gray on a black page.
+    /// Fits what AppKit draws itself to the Darker colors: the window behind the page, and the title bar, which the
+    /// page paints there (`TitleBarSurface`).
     private func trackSurfaces(of window: NSWindow) {
-        let (page, clearTitleBar) = withObservationTracking {
-            (context.surfaces?.page, context.surfaces != nil && context.section == .sensors)
+        let page = withObservationTracking {
+            context.surfaces?.page
         } onChange: { [weak self, weak window] in
             Task { @MainActor in
                 guard let self, let window, self.window === window else { return }
@@ -147,7 +159,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             }
         }
         window.backgroundColor = page.map { NSColor($0) } ?? .windowBackgroundColor
-        window.titlebarAppearsTransparent = clearTitleBar
+        window.titlebarAppearsTransparent = page != nil
     }
 
     func windowWillClose(_ notification: Notification) {

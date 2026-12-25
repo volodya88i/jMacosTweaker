@@ -21,25 +21,46 @@ struct FanSettings: Codable, Hashable, Sendable {
 
     init() {}
 
+    /// The mode the owner gave a fan. Every view and the request to the helper read it here.
+    func mode(of fan: Int) -> FanPreset { linked ? preset : perFan[fan] ?? .system }
+
+    /// One mode for all fans, linked again if they were not.
+    mutating func setAll(_ mode: FanPreset) {
+        preset = mode
+        linked = true
+        perFan = [:]
+    }
+
+    /// Every fan keeps doing what it does.
+    mutating func unlink(count: Int) {
+        guard linked else { return }
+        perFan = Dictionary(uniqueKeysWithValues: (0..<count).map { ($0, preset) })
+        linked = false
+    }
+
+    /// All fans follow the first one. The mode they last shared can be long out of date.
+    mutating func link() {
+        if !linked { setAll(mode(of: 0)) }
+    }
+
     /// Missing fields keep their defaults, so settings from an older version keep everything they had.
     init(from decoder: any Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        func value<Value: Decodable>(_ key: CodingKeys, _ fallback: Value) -> Value {
-            (try? container.decodeIfPresent(Value.self, forKey: key)) ?? fallback
-        }
+        let file = try TolerantReader(decoder, keyedBy: CodingKeys.self)
         let base = FanSettings()
-        preset = value(.preset, base.preset)
-        constantPercent = value(.constantPercent, base.constantPercent)
-        customCurve = value(.customCurve, base.customCurve)
-        sensor = value(.sensor, base.sensor)
-        linked = value(.linked, base.linked)
-        perFan = value(.perFan, base.perFan)
-        switchByPowerSource = value(.switchByPowerSource, base.switchByPowerSource)
-        presetOnAdapter = value(.presetOnAdapter, base.presetOnAdapter)
-        presetOnBattery = value(.presetOnBattery, base.presetOnBattery)
-        saved = value(.saved, base.saved)
-        response = value(.response, base.response)
-        protection = value(.protection, base.protection)
+        preset = file.value(.preset, base.preset)
+        constantPercent = file.value(.constantPercent, base.constantPercent)
+        customCurve = file.value(.customCurve, base.customCurve)
+        sensor = file.value(.sensor, base.sensor)
+        linked = file.value(.linked, base.linked)
+        perFan = file.entries(.perFan, base.perFan)
+        switchByPowerSource = file.value(.switchByPowerSource, base.switchByPowerSource)
+        presetOnAdapter = file.value(.presetOnAdapter, base.presetOnAdapter)
+        presetOnBattery = file.value(.presetOnBattery, base.presetOnBattery)
+        saved = file.list(.saved, base.saved)
+        response = file.value(.response, base.response)
+        let limits = file.value(.protection, base.protection)
+        // Every chip had the same limits up to 0.3.4. Whoever never moved them gets the ones for this chip.
+        protection = limits == ChipThermals.conservative.standard ? base.protection : limits
     }
 }
 
@@ -65,7 +86,16 @@ enum AccentChoice: Codable, Hashable, Sendable, CaseIterable {
 }
 
 enum AppearanceChoice: String, Codable, CaseIterable, Sendable {
-    case system, light, dark, darker, oled
+    case system, light, dark, darker
+
+    /// 0.3.3 and 0.3.4 also had "oled". Darker is the closest to it.
+    init(from decoder: any Decoder) throws {
+        let name = try decoder.singleValueContainer().decode(String.self)
+        guard let choice = Self(rawValue: name == "oled" ? Self.darker.rawValue : name) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Unknown appearance \(name)"))
+        }
+        self = choice
+    }
 
     var title: String {
         switch self {
@@ -73,7 +103,6 @@ enum AppearanceChoice: String, Codable, CaseIterable, Sendable {
         case .dark: String(localized: "Dark")
         case .light: String(localized: "Light")
         case .darker: String(localized: "Darker")
-        case .oled: String(localized: "OLED")
         }
     }
 }
@@ -157,6 +186,17 @@ enum Module: String, Codable, CaseIterable, Identifiable, Sendable {
         }
     }
 
+    /// What a threshold can sensibly be, in that unit. Values from a file are brought back into it.
+    var thresholdRange: ClosedRange<Double> {
+        switch self {
+        case .cpu, .memory, .gpu, .battery: 0...100
+        case .temperature: 0...150
+        case .fans: 0...30_000
+        case .power: 0...1000
+        case .network, .disk: 0...100_000
+        }
+    }
+
     var allowedStyles: [WidgetStyle] {
         switch self {
         case .cpu, .memory, .gpu, .battery: WidgetStyle.allCases
@@ -233,7 +273,8 @@ struct WidgetConfig: Codable, Hashable, Identifiable, Sendable {
 @Observable
 final class AppSettings {
     struct Stored: Codable, Sendable {
-        var schema = 1
+        static let currentSchema = 1
+        var schema = Stored.currentSchema
         var accent = AccentChoice.none
         var appearance = AppearanceChoice.system
         var temperatureUnit = TemperatureUnit.celsius
@@ -248,6 +289,8 @@ final class AppSettings {
         var scenarios: [Scenario] = []
         /// Off by default: until it is on, the app makes no network request.
         var checkForUpdates = false
+        /// Days the history is kept. 0 keeps none.
+        var historyDays = 30
         /// One-time changes already applied to this file. 1: notifications off by default (0.2.2).
         var migrations = Stored.currentMigrations
 
@@ -257,32 +300,36 @@ final class AppSettings {
 
         /// Missing fields keep their defaults, so a file from an older version still loads.
         init(from decoder: any Decoder) throws {
-            let container = try decoder.container(keyedBy: CodingKeys.self)
-            func value<Value: Decodable>(_ key: CodingKeys, _ fallback: Value) -> Value {
-                (try? container.decodeIfPresent(Value.self, forKey: key)) ?? fallback
-            }
+            let file = try TolerantReader(decoder, keyedBy: CodingKeys.self)
             let base = Stored()
-            schema = value(.schema, base.schema)
-            accent = value(.accent, base.accent)
-            appearance = value(.appearance, base.appearance)
-            temperatureUnit = value(.temperatureUnit, base.temperatureUnit)
-            widgets = value(.widgets, base.widgets)
-            combined = value(.combined, base.combined)
-            notifyHighTemperature = value(.notifyHighTemperature, base.notifyHighTemperature)
-            highTemperatureAt = value(.highTemperatureAt, base.highTemperatureAt)
-            notifyChargeLimit = value(.notifyChargeLimit, base.notifyChargeLimit)
-            hasCompletedOnboarding = value(.hasCompletedOnboarding, base.hasCompletedOnboarding)
-            fan = value(.fan, base.fan)
-            charge = value(.charge, base.charge)
-            scenarios = value(.scenarios, [Lenient<Scenario>]()).compactMap(\.value)
-            checkForUpdates = value(.checkForUpdates, base.checkForUpdates)
+            schema = file.value(.schema, base.schema)
+            accent = file.value(.accent, base.accent)
+            appearance = file.value(.appearance, base.appearance)
+            temperatureUnit = file.value(.temperatureUnit, base.temperatureUnit)
+            widgets = file.list(.widgets, base.widgets)
+            combined = file.value(.combined, base.combined)
+            notifyHighTemperature = file.value(.notifyHighTemperature, base.notifyHighTemperature)
+            highTemperatureAt = file.value(.highTemperatureAt, base.highTemperatureAt)
+            notifyChargeLimit = file.value(.notifyChargeLimit, base.notifyChargeLimit)
+            hasCompletedOnboarding = file.value(.hasCompletedOnboarding, base.hasCompletedOnboarding)
+            fan = file.value(.fan, base.fan)
+            charge = file.value(.charge, base.charge)
+            scenarios = file.list(.scenarios, base.scenarios)
+            checkForUpdates = file.value(.checkForUpdates, base.checkForUpdates)
+            historyDays = file.value(.historyDays, base.historyDays)
             // A file without the field predates every migration.
-            migrations = value(.migrations, 0)
+            migrations = file.value(.migrations, 0)
         }
     }
 
     private static let key = "settings.v1"
     private static let sidebarKey = "sidebar.hidden"
+    private static let powerSourceKey = "fans.lastPowerSource"
+    /// The last document that could not be read completely, exactly as it was.
+    private static let unreadableKey = "settings.unreadable"
+    private static let beforeImportKey = "settings.beforeImport"
+    private static let importedOnKey = "settings.importedOn"
+    private static let powerSourceBeforeImportKey = "settings.powerSourceBeforeImport"
     private let defaults: UserDefaults
 
     var stored: Stored {
@@ -295,16 +342,51 @@ final class AppSettings {
         didSet { defaults.set(hidesSidebar, forKey: Self.sidebarKey) }
     }
 
+    /// The power source "Switch mode by power source" last acted on. Not part of `stored`, because it is about this Mac now.
+    @ObservationIgnored var lastPowerSource: PowerSource? {
+        didSet { defaults.set(lastPowerSource?.rawValue, forKey: Self.powerSourceKey) }
+    }
+
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        lastPowerSource = defaults.string(forKey: Self.powerSourceKey).flatMap(PowerSource.init(rawValue:))
         hidesSidebar = defaults.bool(forKey: Self.sidebarKey)
-        if let data = defaults.data(forKey: Self.key), let decoded = try? JSONDecoder().decode(Stored.self, from: data) {
-            stored = Self.normalized(decoded)
-            // didSet does not run in init, so a migration is written here.
-            if decoded.migrations < Stored.currentMigrations { save() }
-        } else {
+        importedOn = defaults.object(forKey: Self.importedOnKey) as? Date
+        guard let data = defaults.data(forKey: Self.key) else {
             stored = Stored()
+            return
         }
+        let document = Self.read(data)
+        stored = document.map { Self.normalized($0.stored) } ?? Stored()
+        // An older version cannot read all of what a newer one saved, and the next change would overwrite it for good.
+        if document?.isWhole != true { defaults.set(data, forKey: Self.unreadableKey) }
+        // didSet does not run in init, so a migration is written here.
+        if let document, document.stored.migrations < Stored.currentMigrations { save() }
+        if importedOn != nil, !canUndoImport { forgetImport() }
+    }
+
+    struct Document {
+        var stored: Stored
+        /// Fields with a value that means nothing to this version, such as `widgets` or `fan.sensor`. They hold defaults.
+        var unreadable: Set<String>
+        /// False if anything was left out, a single entry of a list included.
+        var isWhole: Bool
+    }
+
+    /// Field by field and entry by entry. Nil if it is not a document at all.
+    static func read(_ data: Data) -> Document? {
+        let losses = DecodingLosses()
+        let decoder = JSONDecoder()
+        decoder.userInfo[.losses] = losses
+        guard let stored = try? decoder.decode(Stored.self, from: data) else { return nil }
+        let isWhole = losses.fields.isEmpty && losses.entries == 0 && stored.schema <= Stored.currentSchema
+            && stored.fan.saved.allSatisfy(isUsable)
+        return Document(stored: stored, unreadable: losses.fields, isWhole: isWhole)
+    }
+
+    private static func isUsable(_ preset: NamedPreset) -> Bool {
+        guard case .success = CurveMath.validate(preset.curve) else { return false }
+        return !preset.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     /// Adds modules introduced after the file was written, drops duplicates, and brings every number back into the range
@@ -312,6 +394,7 @@ final class AppSettings {
     /// of 0 would make the sampler spin.
     static func normalized(_ value: Stored) -> Stored {
         var result = value
+        result.schema = Stored.currentSchema
         var seen = Set<Module>()
         result.widgets = value.widgets.filter { seen.insert($0.module).inserted }
         for module in Module.allCases where !seen.contains(module) {
@@ -324,28 +407,29 @@ final class AppSettings {
             // Snapped to an offered value; earlier versions also offered 1, 30 and 60 s.
             let interval = config.interval.isFinite ? config.interval : config.module.defaultInterval
             config.interval = Module.intervals.min { abs($0 - interval) < abs($1 - interval) } ?? config.module.defaultInterval
-            if let value = config.warningAt, !value.isFinite { config.warningAt = nil }
-            if let value = config.criticalAt, !value.isFinite { config.criticalAt = nil }
+            let range = config.module.thresholdRange
+            func inRange(_ value: Double) -> Double? { value.isFinite ? min(max(value, range.lowerBound), range.upperBound) : nil }
+            config.warningAt = config.warningAt.flatMap(inRange)
+            config.criticalAt = config.criticalAt.flatMap(inRange)
             switch config.visibility {
-            case let .above(limit) where !limit.isFinite, let .below(limit) where !limit.isFinite:
-                config.visibility = .always
-            default:
-                break
+            case let .above(limit): config.visibility = inRange(limit).map(VisibilityRule.above) ?? .always
+            case let .below(limit): config.visibility = inRange(limit).map(VisibilityRule.below) ?? .always
+            case .always, .whileCharging, .onBattery: break
             }
             result.widgets[index] = config
         }
+        result.historyDays = min(max(result.historyDays, 0), 30)
         result.highTemperatureAt = result.highTemperatureAt.isFinite ? min(max(result.highTemperatureAt, 40), 120) : 95
         let percent = result.fan.constantPercent
         result.fan.constantPercent = percent.isFinite ? min(max(percent, 0), 100) : 0
         if case .failure = CurveMath.validate(result.fan.customCurve) {
             result.fan.customCurve = FanPreset.balanced.curve ?? result.fan.customCurve
         }
-        result.fan.saved.removeAll { preset in
-            if case .failure = CurveMath.validate(preset.curve) { return true }
-            return preset.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }
+        result.fan.saved = NamedPreset.withUniqueNames(result.fan.saved.filter(isUsable))
         result.fan.perFan = result.fan.perFan.filter { (0..<10).contains($0.key) }
         result.charge = ChargeStateMachine.clamped(result.charge)
+        // A pause lives in the helper only.
+        result.charge.pause = nil
         result.scenarios = ScenarioRules.normalized(result.scenarios)
         // Notifications are opt-in. Versions before 0.2.2 could leave them on, so they are turned off once; the owner can
         // turn them back on in Settings.
@@ -419,11 +503,11 @@ final class AppSettings {
         stored.widgets = widgets
     }
 
-    func moveWidget(_ module: Module, by offset: Int) {
-        guard let index = stored.widgets.firstIndex(where: { $0.module == module }) else { return }
-        let target = index + offset
-        guard stored.widgets.indices.contains(target) else { return }
-        stored.widgets.swapAt(index, target)
+    /// One place up or down among the modules on show. Trading places with one this Mac does not have changes nothing to see.
+    func moveWidget(_ module: Module, by offset: Int, among isShown: (Module) -> Bool) {
+        let shown = stored.widgets.map(\.module).filter(isShown)
+        guard let index = shown.firstIndex(of: module), shown.indices.contains(index + offset) else { return }
+        moveWidget(module, to: shown[index + offset])
     }
 
     func exportData() -> Data? {
@@ -432,9 +516,86 @@ final class AppSettings {
         return try? encoder.encode(stored)
     }
 
-    func importData(_ data: Data) -> Bool {
-        guard let decoded = try? JSONDecoder().decode(Stored.self, from: data), decoded.schema == 1 else { return false }
-        stored = Self.normalized(decoded)
-        return true
+    // MARK: Import
+
+    /// When a file last replaced settings. Those from before are kept until the next import, or for 30 days.
+    private(set) var importedOn: Date?
+
+    var canUndoImport: Bool {
+        guard let importedOn else { return false }
+        return Date().timeIntervalSince(importedOn) < 30 * 24 * 3600
+    }
+
+    /// Only after the owner has agreed to `file.question`.
+    func apply(_ file: SettingsImport, now: Date = Date()) {
+        guard let document = try? JSONEncoder().encode(stored) else { return }
+        defaults.set(document, forKey: Self.beforeImportKey)
+        defaults.set(now, forKey: Self.importedOnKey)
+        defaults.set(lastPowerSource?.rawValue, forKey: Self.powerSourceBeforeImportKey)
+        importedOn = now
+        let (old, new) = (stored.fan, file.settings.fan)
+        // What the power source in use stands for can be another mode now. Otherwise the mode in the file, or the one
+        // chosen by hand, stays.
+        if (old.switchByPowerSource, old.presetOnAdapter, old.presetOnBattery) != (new.switchByPowerSource, new.presetOnAdapter, new.presetOnBattery) {
+            lastPowerSource = nil
+        }
+        stored = file.settings
+    }
+
+    func undoImport() {
+        guard let data = defaults.data(forKey: Self.beforeImportKey), let old = Self.read(data) else { return }
+        lastPowerSource = defaults.string(forKey: Self.powerSourceBeforeImportKey).flatMap(PowerSource.init(rawValue:))
+        forgetImport()
+        stored = Self.normalized(old.stored)
+    }
+
+    private func forgetImport() {
+        defaults.removeObject(forKey: Self.beforeImportKey)
+        defaults.removeObject(forKey: Self.importedOnKey)
+        defaults.removeObject(forKey: Self.powerSourceBeforeImportKey)
+        importedOn = nil
+    }
+}
+
+/// What a decoder could not read.
+final class DecodingLosses: @unchecked Sendable {
+    var fields: Set<String> = []
+    var entries = 0
+}
+
+extension CodingUserInfoKey {
+    static let losses = CodingUserInfoKey(rawValue: "losses")!
+}
+
+/// Reads settings one field at a time and lists one entry at a time, so what a newer version added or a hand broke costs
+/// only itself. Missing fields keep their defaults. Everything left out is noted.
+private struct TolerantReader<Key: CodingKey> {
+    private let container: KeyedDecodingContainer<Key>
+    private let losses: DecodingLosses?
+
+    init(_ decoder: any Decoder, keyedBy: Key.Type) throws {
+        container = try decoder.container(keyedBy: Key.self)
+        losses = decoder.userInfo[.losses] as? DecodingLosses
+    }
+
+    func value<Value: Decodable>(_ key: Key, _ fallback: Value) -> Value {
+        do {
+            return try container.decodeIfPresent(Value.self, forKey: key) ?? fallback
+        } catch {
+            losses?.fields.insert((container.codingPath + [key]).map(\.stringValue).joined(separator: "."))
+            return fallback
+        }
+    }
+
+    func list<Value: Decodable>(_ key: Key, _ fallback: [Value]) -> [Value] {
+        guard let found = value(key, [Lenient<Value>]?.none) else { return fallback }
+        losses?.entries += found.count { $0.value == nil }
+        return found.compactMap(\.value)
+    }
+
+    func entries<Value: Decodable>(_ key: Key, _ fallback: [Int: Value]) -> [Int: Value] {
+        guard let found = value(key, [Int: Lenient<Value>]?.none) else { return fallback }
+        losses?.entries += found.values.count { $0.value == nil }
+        return found.compactMapValues(\.value)
     }
 }

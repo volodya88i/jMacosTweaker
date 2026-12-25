@@ -164,7 +164,7 @@ final class ScenarioTests: XCTestCase {
         let before: [PowerSource: EnergyMode] = [.adapter: .automatic, .battery: .lowPower]
         let start = EnergyPlan(wanted: .lowPower, record: nil, current: before)
         XCTAssertEqual(start.requests, [EnergyRequest(source: .adapter, mode: .lowPower)])
-        XCTAssertEqual(start.record, EnergyRecord(applied: .lowPower, originals: before))
+        XCTAssertEqual(start.record, EnergyRecord(applied: .lowPower, originals: before, confirmed: [.battery]), "the adapter's is only asked for")
         let end = EnergyPlan(wanted: nil, record: start.record, current: [.adapter: .lowPower, .battery: .lowPower])
         XCTAssertEqual(end.requests, [EnergyRequest(source: .adapter, mode: .automatic)])
         XCTAssertNil(end.record)

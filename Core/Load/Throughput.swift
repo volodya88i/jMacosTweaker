@@ -27,9 +27,10 @@ public enum ThroughputMath {
         return Double(new - old) / seconds
     }
 
-    /// Network counters are 32-bit per interface and wrap. Unsigned subtraction gives the true difference.
-    public static func wrappedDelta(new: UInt32, old: UInt32) -> UInt64 {
-        UInt64(new &- old)
+    /// Bytes per interface since the last sample, in one figure for all of them. An interface that is new, or whose
+    /// counter started over because the adapter was plugged in again, adds nothing this time.
+    static func rate(new: [String: UInt64], old: [String: UInt64], seconds: TimeInterval) -> Double {
+        new.reduce(0) { sum, entry in sum + (old[entry.key].map { rate(new: entry.value, old: $0, seconds: seconds) } ?? 0) }
     }
 
     /// Physical interfaces only. Tunnels and peer-to-peer links carry traffic already counted on a real interface.
@@ -38,29 +39,16 @@ public enum ThroughputMath {
     }
 }
 
+/// Reads the 64-bit counters. The ones from `getifaddrs` have 32 bits and wrap, which cannot be told from a restart.
 public final class NetworkReader: ThroughputReading, @unchecked Sendable {
     private let lock = NSLock()
-    private var previous: [String: (incoming: UInt32, outgoing: UInt32)] = [:]
+    private var previous: (incoming: [String: UInt64], outgoing: [String: UInt64]) = ([:], [:])
     private var lastTime: TimeInterval?
 
     public init() {}
 
     public func sample() -> ThroughputSnapshot? {
-        var head: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&head) == 0, let first = head else { return nil }
-        defer { freeifaddrs(head) }
-        var current: [String: (incoming: UInt32, outgoing: UInt32)] = [:]
-        var cursor: UnsafeMutablePointer<ifaddrs>? = first
-        while let entry = cursor {
-            cursor = entry.pointee.ifa_next
-            guard entry.pointee.ifa_addr?.pointee.sa_family == UInt8(AF_LINK),
-                  entry.pointee.ifa_flags & UInt32(IFF_UP) != 0,
-                  let raw = entry.pointee.ifa_data else { continue }
-            let name = String(cString: entry.pointee.ifa_name)
-            guard ThroughputMath.isCountedInterface(name) else { continue }
-            let data = raw.assumingMemoryBound(to: if_data.self).pointee
-            current[name] = (data.ifi_ibytes, data.ifi_obytes)
-        }
+        guard let current = Self.counters() else { return nil }
         let now = ProcessInfo.processInfo.systemUptime
         return lock.withLock {
             defer {
@@ -68,15 +56,41 @@ public final class NetworkReader: ThroughputReading, @unchecked Sendable {
                 lastTime = now
             }
             guard let lastTime, now > lastTime else { return nil }
-            var incoming: UInt64 = 0, outgoing: UInt64 = 0
-            for (name, value) in current {
-                guard let old = previous[name] else { continue }
-                incoming += ThroughputMath.wrappedDelta(new: value.incoming, old: old.incoming)
-                outgoing += ThroughputMath.wrappedDelta(new: value.outgoing, old: old.outgoing)
-            }
             let seconds = now - lastTime
-            return ThroughputSnapshot(incoming: Double(incoming) / seconds, outgoing: Double(outgoing) / seconds)
+            return ThroughputSnapshot(
+                incoming: ThroughputMath.rate(new: current.incoming, old: previous.incoming, seconds: seconds),
+                outgoing: ThroughputMath.rate(new: current.outgoing, old: previous.outgoing, seconds: seconds)
+            )
         }
+    }
+
+    private static func counters() -> (incoming: [String: UInt64], outgoing: [String: UInt64])? {
+        var request = [CTL_NET, PF_ROUTE, 0, 0, NET_RT_IFLIST2, 0]
+        var size = 0
+        guard sysctl(&request, UInt32(request.count), nil, &size, nil, 0) == 0, size > 0 else { return nil }
+        // An interface can appear between the two calls.
+        size += 4096
+        var buffer = [UInt8](repeating: 0, count: size)
+        guard sysctl(&request, UInt32(request.count), &buffer, &size, nil, 0) == 0 else { return nil }
+        var incoming: [String: UInt64] = [:], outgoing: [String: UInt64] = [:]
+        buffer.withUnsafeBytes { bytes in
+            var offset = 0
+            while offset + MemoryLayout<if_msghdr>.size <= size {
+                let header = bytes.loadUnaligned(fromByteOffset: offset, as: if_msghdr.self)
+                guard header.ifm_msglen > 0 else { break }
+                defer { offset += Int(header.ifm_msglen) }
+                guard Int32(header.ifm_type) == RTM_IFINFO2, header.ifm_flags & IFF_UP != 0,
+                      offset + MemoryLayout<if_msghdr2>.size <= size else { continue }
+                let message = bytes.loadUnaligned(fromByteOffset: offset, as: if_msghdr2.self)
+                var name = [CChar](repeating: 0, count: Int(IF_NAMESIZE))
+                guard if_indextoname(UInt32(message.ifm_index), &name) != nil else { continue }
+                let interface = String(decoding: name.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+                guard ThroughputMath.isCountedInterface(interface) else { continue }
+                incoming[interface] = message.ifm_data.ifi_ibytes
+                outgoing[interface] = message.ifm_data.ifi_obytes
+            }
+        }
+        return (incoming, outgoing)
     }
 }
 

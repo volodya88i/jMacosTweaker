@@ -3,6 +3,7 @@ import Core
 import SwiftUI
 
 /// Press and hold on a temperature chart to read any moment: a line, a dot on every curve, the time and the temperatures.
+/// With the keyboard the arrows step through the samples, and VoiceOver reads them as a slider.
 /// Drawn by a plain `NSView`, at most 30 times a second. Measured: drawing is cheap, but every change makes the whole window
 /// go through an update, and a mouse reports up to 120 positions a second.
 struct TemperatureRuler: NSViewRepresentable {
@@ -63,6 +64,65 @@ final class TemperatureRulerView: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func mouseDown(with event: NSEvent) { follow(event) }
     override func mouseDragged(with event: NSEvent) { follow(event) }
+    // MARK: Keyboard and VoiceOver
+
+    /// Reached with the keyboard only. A popover gives the focus to the first view that takes it, and the chart then
+    /// opened with a thick ring around it.
+    override var acceptsFirstResponder: Bool { NSApplication.shared.currentEvent?.type == .keyDown }
+    override var focusRingMaskBounds: NSRect { bounds }
+    override func drawFocusRingMask() { NSBezierPath(roundedRect: bounds, xRadius: 4, yRadius: 4).fill() }
+
+    override func keyDown(with event: NSEvent) {
+        switch event.specialKey {
+        case NSEvent.SpecialKey.leftArrow: step(-1)
+        case NSEvent.SpecialKey.rightArrow: step(1)
+        default: super.keyDown(with: event)
+        }
+    }
+
+    override func cancelOperation(_ sender: Any?) { index = nil }
+
+    override func resignFirstResponder() -> Bool {
+        index = nil
+        return true
+    }
+
+    /// The first step shows the newest sample.
+    func step(_ delta: Int) {
+        guard times.count > 1 else { return }
+        index = index.map { min(max($0 + delta, 0), times.count - 1) } ?? times.count - 1
+        NSAccessibility.post(element: self, notification: .valueChanged)
+    }
+
+    /// The sample under the ruler, or else the newest one, in words.
+    var spokenValue: String {
+        guard let shown = index ?? times.indices.last, times.indices.contains(shown) else { return "" }
+        let values = series.map { "\($0.title) \(text($0.values[shown]))" }
+        return ([Self.clock.string(from: Date(timeIntervalSinceReferenceDate: times[shown]))] + values).joined(separator: ", ")
+    }
+
+    private func text(_ value: Float) -> String {
+        value.isNaN ? "–" : Format.temperature(Double(value), unit: unit)
+    }
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .slider }
+    override func accessibilityLabel() -> String? { String(localized: "Temperature history") }
+    override func accessibilityHelp() -> String? { String(localized: "The left and right arrows step through the samples.") }
+    override func accessibilityValue() -> Any? { spokenValue }
+
+    override func accessibilityPerformIncrement() -> Bool {
+        step(1)
+        return true
+    }
+
+    override func accessibilityPerformDecrement() -> Bool {
+        step(-1)
+        return true
+    }
+
+    // MARK: Mouse
+
     override func mouseUp(with event: NSEvent) {
         waiting = nil
         index = nil
@@ -99,7 +159,7 @@ final class TemperatureRulerView: NSView {
     }
 
     private func show(_ fraction: CGFloat) {
-        index = times.count > 1 ? Int((min(max(fraction, 0), 1) * CGFloat(times.count - 1)).rounded()) : nil
+        index = times.count > 1 ? GraphSpace.index(at: fraction, of: times.count) : nil
     }
 
     override func viewDidMoveToWindow() {
@@ -124,7 +184,7 @@ final class TemperatureRulerView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         guard let index, let scale, times.count > 1, times.indices.contains(index) else { return }
-        let x = CGFloat(index) / CGFloat(times.count - 1) * bounds.width
+        let x = GraphSpace.x(index, of: times.count, width: bounds.width)
         NSColor.labelColor.withAlphaComponent(0.55).setFill()
         NSRect(x: x - 0.5, y: 0, width: 1, height: bounds.height).fill()
         for line in series where !line.values[index].isNaN {
@@ -147,7 +207,7 @@ final class TemperatureRulerView: NSView {
             let value = line.values[index]
             let text = NSMutableAttributedString(string: line.title + " ", attributes: [.font: Self.plain, .foregroundColor: NSColor.secondaryLabelColor])
             text.append(NSAttributedString(
-                string: value.isNaN ? "–" : Format.temperature(Double(value), unit: unit),
+                string: self.text(value),
                 attributes: [.font: Self.strong, .foregroundColor: NSColor.labelColor]
             ))
             return text

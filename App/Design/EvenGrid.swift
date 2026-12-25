@@ -58,6 +58,10 @@ private struct EvenGridLayout: Layout {
         }
     }
 
+    /// None of its own. Otherwise SwiftUI looks for it in the tiles and lays all of them out once more to ask them.
+    func explicitAlignment(of guide: HorizontalAlignment, in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGFloat? { nil }
+    func explicitAlignment(of guide: VerticalAlignment, in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGFloat? { nil }
+
     private func rows(count: Int, width: CGFloat) -> [Range<Int>] {
         GridMath.rows(count: count, fitting: fitting ?? Self.fitting(width: width, minimum: minimum, spacing: spacing))
     }

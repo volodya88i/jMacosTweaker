@@ -21,10 +21,11 @@ public struct CuratedSensor: Hashable, Sendable, Identifiable {
         self.aggregate = aggregate
     }
 
-    /// Nil unless at least half the members have a current reading, so a partial read cannot skew an aggregate.
+    /// Nil unless at least a third of the members have a current reading, so a partial read cannot skew an aggregate.
+    /// Not half: with one of two clusters asleep, a single rejected value would blank the row.
     public func value(from values: [SensorID: Double]) -> Double? {
         let present = members.compactMap { values[$0] }
-        guard !present.isEmpty, present.count * 2 >= members.count else { return nil }
+        guard !present.isEmpty, present.count * 3 >= members.count else { return nil }
         switch aggregate {
         case .average: return present.reduce(0, +) / Double(present.count)
         case .maximum: return present.max()
@@ -45,17 +46,22 @@ public enum SensorCuration {
             let id = members.count == 1 ? members[0] : SensorID(rawValue: "curated:\(key)")
             result.append(CuratedSensor(id: id, name: name, section: section, members: members, aggregate: aggregate))
         }
-        let performance = ids(.cpuPerformance)
-        let efficiency = ids(.cpuEfficiency)
-        add("cpu.performance", "Performance cores, average", .cpuPerformance, performance, .average)
-        add("cpu.performance.max", "Performance cores, hottest", .cpuPerformance, performance, .maximum)
-        add("cpu.efficiency", "Efficiency cores, average", .cpuEfficiency, efficiency, .average)
-        add("cpu.efficiency.max", "Efficiency cores, hottest", .cpuEfficiency, efficiency, .maximum)
-        add("gpu", "GPU, average", .gpu, ids(.gpu), .average)
-        add("gpu.max", "GPU, hottest", .gpu, ids(.gpu), .maximum)
+        /// Every member counts for the hottest, but only real readings make an average.
+        func addPair(_ key: String, _ name: String, _ group: SensorGroup) {
+            add(key, "\(name), average", group, ids(group) { $0.isReading }, .average)
+            add("\(key).max", "\(name), hottest", group, ids(group), .maximum)
+        }
+        addPair("cpu.super", "Super cores", .cpuSuper)
+        addPair("cpu.performance", "Performance cores", .cpuPerformance)
+        // Sensors of unknown core type. Next to known fast cores they would only repeat them.
+        if ids(.cpuSuper).isEmpty, ids(.cpuPerformance).isEmpty { addPair("cpu", "CPU", .cpu) }
+        addPair("cpu.efficiency", "Efficiency cores", .cpuEfficiency)
+        addPair("gpu", "GPU", .gpu)
         add("soc", "SoC die, average", .soc, ids(.soc) { $0.name.hasPrefix("PMU tdie") }, .average)
         add("ssd", "SSD", .ssd, ids(.ssd), .maximum)
-        add("battery", "Battery", .battery, ids(.battery) { $0.id == .smc("TB0T") }, .maximum)
+        let batteries = ids(.battery)
+        let battery = [.smc("TB0T"), .smc("TB1T"), .smc("TB2T")].first(where: batteries.contains)
+        add("battery", "Battery", .battery, battery.map { [$0] } ?? [], .maximum)
         return result
     }
 }

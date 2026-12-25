@@ -82,8 +82,10 @@ struct TweaksPage: View {
                 .overlay(RoundedRectangle(cornerRadius: Tokens.Size.cardRadius, style: .continuous).strokeBorder(.orange.opacity(0.4)))
                 .padding(.horizontal, Tokens.Size.pagePadding)
                 .padding(.bottom, 12)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
+        .motion(Motion.layout, value: model.notice)
         .overlay {
             if categories.isEmpty, maintenance.isEmpty, !showsTerminal { ContentUnavailableView.search(text: query) }
         }
@@ -124,7 +126,7 @@ private struct TopRow: View {
         .confirmationDialog(String(localized: "Undo every tweak made here?"), isPresented: $confirming) {
             Button(String(localized: "Undo All")) { model.undoAll() }
         } message: {
-            Text("Each setting goes back to what it was before you first changed it in jMacosTweaker. The Dock and the Finder may restart.")
+            Text("Each setting goes back to what it was before you first changed it in Gliese. The Dock and the Finder may restart.")
         }
     }
 }
@@ -266,14 +268,15 @@ private struct TweakInfo: View {
     let tweak: Tweak
 
     var body: some View {
-        let option = tweak.options.last
         VStack(alignment: .leading, spacing: 10) {
             Text(tweak.title).font(.headline)
             Text(tweak.effect.explanation).foregroundStyle(.secondary)
-            section(String(localized: "Turn on"), zip(tweak.keys, option?.values ?? []).map { $0.command($1) })
+            ForEach(tweak.commandSections, id: \.title) { section($0.title, $0.commands) }
             section(String(localized: "Back to the default"), tweak.keys.map { $0.command(nil) })
             if model.isChangedHere(tweak) {
-                InlineNotice(text: String(localized: "Changed here. Turning it off brings back what was set before."))
+                InlineNotice(text: tweak.isSwitch
+                    ? String(localized: "Changed here. Turning it off brings back what was set before.")
+                    : String(localized: "Changed here. Undo Changes brings back what was set before."))
             }
         }
         .padding(16)
@@ -288,19 +291,47 @@ private struct TweakInfo: View {
     }
 }
 
+extension Tweak {
+    /// The commands behind each choice besides the default. A switch has one, turning it on.
+    var commandSections: [(title: String, commands: [String])] {
+        options.dropFirst().map { option in
+            (isSwitch ? String(localized: "Turn on") : option.title, zip(keys, option.values).map { $0.command($1) })
+        }
+    }
+}
+
 private struct SudoTouchIDRow: View {
     let model: TweaksModel
+    @State private var showsCommand = false
+
+    private var command: String { SudoTouchID.terminalCommand(enable: !model.touchIDForSudo) }
 
     var body: some View {
         ActionRow(
             symbol: "touchid", tint: .red, title: String(localized: "Touch ID for sudo"),
-            detail: String(localized: "Confirm sudo in Terminal with your finger instead of the password. Opens Terminal to change /etc/pam.d/sudo_local, the file Apple provides for this. Allow it if macOS asks whether Terminal may administer your computer.")
+            detail: String(localized: "Confirm sudo in Terminal with your finger instead of the password. You paste one command into Terminal. It changes /etc/pam.d/sudo_local, the file Apple provides for this.")
         ) {
-            Toggle(String(localized: "Touch ID for sudo"), isOn: Binding(get: { model.touchIDForSudo }, set: { model.setTouchIDForSudo($0) }))
+            Toggle(String(localized: "Touch ID for sudo"), isOn: Binding(get: { model.touchIDForSudo }, set: { _ in showsCommand = true }))
                 .labelsHidden()
                 .toggleStyle(.switch)
                 .controlSize(.small)
+                .popover(isPresented: $showsCommand, arrowEdge: .bottom) { instructions }
         }
+        .onChange(of: model.touchIDForSudo) { showsCommand = false }
+    }
+
+    private var instructions: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(model.touchIDForSudo ? "Turn off Touch ID for sudo" : "Turn on Touch ID for sudo").font(.headline)
+            Text("Paste this into Terminal, press Return and enter your password. Nothing shows while you type. If macOS asks whether Terminal may administer your computer, choose Allow.")
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button(String(localized: "Copy and Open Terminal")) { model.copyAndOpenTerminal(command) }
+                .glassProminentButton()
+            CommandLineView(command: command)
+        }
+        .padding(16)
+        .frame(width: 560, alignment: .leading)
     }
 }
 
@@ -339,6 +370,7 @@ private struct MaintenanceRow: View {
                     ProgressView().controlSize(.small)
                 } else if model.finished == task {
                     Label(String(localized: "Done"), systemImage: "checkmark").font(.caption).foregroundStyle(.green)
+                        .transition(.scale(scale: 0.6).combined(with: .opacity))
                 }
                 Button {
                     if task == .rebuildSpotlight { confirming = true } else { model.run(task) }
@@ -353,6 +385,8 @@ private struct MaintenanceRow: View {
                 .disabled(model.running != nil)
                 .help(task.needsPassword ? String(localized: "macOS asks for your password") : task.title)
             }
+            .motion(Motion.layout, value: model.running)
+            .motion(Motion.layout, value: model.finished)
         }
         .confirmationDialog(String(localized: "Rebuild the Spotlight index?"), isPresented: $confirming) {
             Button(String(localized: "Rebuild")) { model.run(task) }
@@ -427,7 +461,11 @@ private struct KeepAwakeCard: View {
                 if keepAwake.session != nil || scenarios.awake.session != nil { StatusBadge(text: String(localized: "On"), color: .orange) }
             }
             ScenarioNote(model: scenarios, setting: .awake)
-            if scenarios.awake.session == nil || keepAwake.session != nil { Text(keepAwake.status) }
+            if let error = keepAwake.error ?? scenarios.awake.error {
+                InlineNotice(text: error, level: .warning)
+            } else if scenarios.awake.session == nil || keepAwake.session != nil {
+                Text(keepAwake.status)
+            }
             if let session = keepAwake.session {
                 Button(String(localized: "Let It Sleep")) { keepAwake.stop() }
                 if session.keepsDisplayOn {
@@ -441,12 +479,22 @@ private struct KeepAwakeCard: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
+        .motion(Motion.layout, value: keepAwake.session != nil)
     }
 }
 
 /// A real limit on what an app can take: only the efficiency cores.
 private struct EfficiencyCard: View {
     let model: EfficiencyModel
+
+    private func description(_ placement: EfficiencyModel.Placement?) -> String {
+        switch placement {
+        case .confined: String(localized: "On efficiency cores")
+        case .partly: String(localized: "Some processes could not be moved")
+        case .refused: String(localized: "Could not be moved")
+        case nil: String(localized: "Not running")
+        }
+    }
 
     var body: some View {
         Card {
@@ -476,7 +524,7 @@ private struct EfficiencyCard: View {
                 HStack(spacing: 10) {
                     Image(nsImage: NSWorkspace.shared.icon(forFile: app.path)).resizable().frame(width: 24, height: 24)
                     Text(app.name)
-                    Text(model.active.contains(app.path) ? String(localized: "On efficiency cores") : String(localized: "Not running"))
+                    Text(description(model.placements[app.path]))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -490,13 +538,15 @@ private struct EfficiencyCard: View {
                     .help(String(localized: "Give \(app.name) all cores again"))
                     .accessibilityLabel(String(localized: "Remove \(app.name)"))
                 }
+                .transition(.opacity)
             }
             if !model.apps.isEmpty {
-                Text("Works while jMacosTweaker runs. Quitting it gives every app all cores again.")
+                Text("Works while Gliese runs. Quitting it gives every app all cores again.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
         }
+        .motion(Motion.layout, value: model.apps.map(\.id))
     }
 }
 

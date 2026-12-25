@@ -73,6 +73,13 @@ final class RingBufferTests: XCTestCase {
         XCTAssertEqual(ring.last, 5)
         XCTAssertEqual(ring.count, 3)
     }
+
+    func testCountsEveryEntryEverAdded() {
+        var ring = RingBuffer(capacity: 2, filler: 0)
+        XCTAssertEqual(ring.total, 0)
+        [7, 7, 7].forEach { ring.append($0) }
+        XCTAssertEqual(ring.total, 3, "graphs move on also when it is full and the value repeats")
+    }
 }
 
 final class LoadMathTests: XCTestCase {
@@ -204,24 +211,28 @@ final class PowerFlowTests: XCTestCase {
         XCTAssertNil(BatteryReader.parse(["BatteryInstalled": true, "CurrentCapacity": 900], temperature: nil))
         let hot = BatteryReader.parse(["BatteryInstalled": true, "CurrentCapacity": 50], temperature: -9200)
         XCTAssertNil(hot?.temperature)
-        XCTAssertEqual(hot?.flow, .inconsistent)
+        XCTAssertEqual(hot?.flow, .notPublished)
     }
 }
 
 final class SensorCatalogTests: XCTestCase {
     func testGroupsFromCorrelation() {
-        XCTAssertEqual(SensorCatalog.group(smcKey: "Tp1a"), .cpuPerformance)
-        XCTAssertEqual(SensorCatalog.group(smcKey: "Tp2G"), .cpuPerformance)
-        XCTAssertEqual(SensorCatalog.group(smcKey: "Te05"), .cpuEfficiency)
-        XCTAssertEqual(SensorCatalog.group(smcKey: "Tg0f"), .gpu)
-        XCTAssertEqual(SensorCatalog.group(smcKey: "TB0T"), .battery)
+        let chip = ChipSensors("Apple M4 Pro")
+        XCTAssertEqual(SensorCatalog.group(smcKey: "Tp0m", chip: chip), .cpuPerformance)
+        XCTAssertEqual(SensorCatalog.group(smcKey: "Tp1i", chip: chip), .cpuPerformance)
+        XCTAssertEqual(SensorCatalog.group(smcKey: "Tp2G", chip: chip), .cpuPerformance)
+        XCTAssertEqual(SensorCatalog.group(smcKey: "Te05", chip: chip), .cpuEfficiency)
+        XCTAssertEqual(SensorCatalog.group(smcKey: "Tg0d", chip: chip), .gpu)
+        XCTAssertEqual(SensorCatalog.group(smcKey: "TB0T", chip: chip), .battery)
         XCTAssertEqual(SensorCatalog.group(hidName: "NAND CH0 temp"), .ssd)
     }
 
     func testAggregateKeysAreNotListed() {
-        XCTAssertFalse(SensorCatalog.isListedTemperatureKey("Tpx0"))
-        XCTAssertFalse(SensorCatalog.isListedTemperatureKey("FNum"))
-        XCTAssertTrue(SensorCatalog.isListedTemperatureKey("Tp1a"))
+        let chip = ChipSensors("Apple M4 Pro")
+        XCTAssertFalse(SensorCatalog.isListedTemperatureKey("Tpx0", chip: chip))
+        XCTAssertFalse(SensorCatalog.isListedTemperatureKey("TCMz", chip: chip))
+        XCTAssertFalse(SensorCatalog.isListedTemperatureKey("FNum", chip: chip))
+        XCTAssertTrue(SensorCatalog.isListedTemperatureKey("Tp1i", chip: chip))
     }
 
     func testPlausibilityRejectsGarbageSeenOnThisMac() {
@@ -233,7 +244,7 @@ final class SensorCatalogTests: XCTestCase {
         XCTAssertTrue(SensorCatalog.isPlausible(-0.6, kind: .current))
     }
 
-    /// Placeholder values recorded on Mac16,8 with macOS 27.2: `Tp0*` cycles through them, `Ta0*` sit at 8.3 for good.
+    /// Placeholder values recorded on Mac16,8 with macOS 27.2: a sleeping P cluster reports them, `Ta0*` sit at 8.3 for good.
     func testPlaceholderTemperaturesAreRejected() {
         for placeholder in [-4.0, 0, 1.5, 2.2, 5.2, 8.3] {
             XCTAssertFalse(SensorPlausibility.accepts(placeholder, group: .soc), "\(placeholder)")
@@ -248,7 +259,7 @@ final class SensorCatalogTests: XCTestCase {
     func testReadingFarBelowItsGroupIsAnOutlier() {
         let cluster = (0..<6).map { SensorPlausibility.Candidate(id: .smc(SMCKey(string: "Tp1\($0)") ?? "Tp10"), group: .cpuPerformance, value: 60 + Double($0)) }
         let cold = SensorPlausibility.Candidate(id: .smc("Tp1z"), group: .cpuPerformance, value: 30)
-        let gpu = SensorPlausibility.Candidate(id: .smc("Tg0a"), group: .gpu, value: 30)
+        let gpu = SensorPlausibility.Candidate(id: .smc("Tg04"), group: .gpu, value: 30)
         let result = SensorPlausibility.screen(cluster + [cold, gpu])
         XCTAssertEqual(result.rejected.map(\.id), [.smc("Tp1z")])
         XCTAssertEqual(result.accepted.count, 7, "another group's lower value is not compared with this one")
@@ -264,7 +275,7 @@ final class SensorCatalogTests: XCTestCase {
 
     /// Recorded on Mac16,8: while the P cluster is powered down, every `Tp1*` and `Tp2*` key reads exactly 40.0.
     func testWholeClusterAtExactlyFortyIsAPlaceholder() {
-        let cluster = ["Tp1a", "Tp1b", "Tp1c", "Tp1d"].map { SensorPlausibility.Candidate(id: .smc(SMCKey(string: $0) ?? "Tp1a"), group: .cpuPerformance, value: 40) }
+        let cluster = ["Tp1i", "Tp1m", "Tp1q", "Tp1v"].map { SensorPlausibility.Candidate(id: .smc(SMCKey(string: $0) ?? "Tp1i"), group: .cpuPerformance, value: 40) }
         let efficiency = SensorPlausibility.Candidate(id: .smc("Te05"), group: .cpuEfficiency, value: 33.8)
         let result = SensorPlausibility.screen(cluster + [efficiency])
         XCTAssertEqual(result.accepted.map(\.id), [.smc("Te05")])
@@ -285,41 +296,47 @@ final class SensorCatalogTests: XCTestCase {
         XCTAssertEqual(SensorPlausibility.screen(pair).accepted.count, 2, "two sensors sharing a value is normal")
     }
 
-    /// The `Tp0*` pattern recorded on Mac16,8. None of it is a temperature, so none of it reaches the caller.
+    /// What a key of the first P cluster on Mac16,8 reports while that cluster sleeps. The values are placeholders, the
+    /// sensor is real: it joins the list once the cluster wakes.
     func testPlaceholderCycleNeverReachesTheCaller() {
-        let smc = ScriptedSMC(["Tp1a": [50], "Tp1b": [51], "Tp1c": [52], "Tp1d": [53], "Tp0m": [40, 5.2, 40, 1.5, 40, 2.2, 40]])
-        let sampler = SensorSampler(smc: smc, hid: nil, clock: { 0 })
+        let smc = ScriptedSMC(["Tp1i": [50], "Tp1m": [51], "Tp1q": [52], "Tp1v": [53], "Tp0m": [40, 5.2, 40, 1.5, 40, 2.2, 40, 61.3]])
+        let clock = TestClock()
+        let sampler = SensorSampler(smc: smc, hid: nil, chip: ChipSensors("Apple M4 Pro"), clock: { clock.now })
         for _ in 0..<7 {
             XCTAssertFalse(sampler.sampleTemperatures(full: true).contains { $0.id == .smc("Tp0m") })
             smc.advance()
         }
         XCTAssertEqual(sampler.descriptors().count, 4, "a key that never showed a real value is not listed")
+        clock.now += SensorSampler.dormantRecheck
+        XCTAssertTrue(sampler.sampleTemperatures(full: true).contains { $0.id == .smc("Tp0m") })
+        XCTAssertEqual(sampler.descriptors().count, 5)
     }
 
     /// A Mac that starts idle has its GPU powered down. Its sensors must join the list once it wakes.
     func testDormantSensorsJoinWhenTheirClusterWakes() {
-        let smc = ScriptedSMC(["Tg0a": [2.4, 2.4, 35.1], "Tg0b": [-4, -4, 35.6], "Tp1a": [40, 40, 50.2], "Te05": [33]])
+        let smc = ScriptedSMC(["Tg04": [2.4, 2.4, 35.1], "Tg0K": [-4, -4, 35.6], "Tp1i": [40, 40, 50.2], "Te04": [33]])
         let clock = TestClock()
-        let sampler = SensorSampler(smc: smc, hid: nil, clock: { clock.now })
-        XCTAssertEqual(sampler.descriptors().map(\.id), [.smc("Te05")])
+        let sampler = SensorSampler(smc: smc, hid: nil, chip: ChipSensors("Apple M4 Pro"), clock: { clock.now })
+        XCTAssertEqual(sampler.descriptors().map(\.id), [.smc("Te04")])
+        let revision = sampler.catalogRevision
         smc.advance()
         clock.now += 1
-        XCTAssertEqual(sampler.sampleTemperatures(full: false).count, 1, "not rechecked yet, and still asleep")
+        XCTAssertEqual(sampler.sampleTemperatures(full: false).filter { $0.id != .cpuHottest }.count, 1, "not rechecked yet, and still asleep")
         smc.advance()
         clock.now += SensorSampler.dormantRecheck
-        let readings = sampler.sampleTemperatures(full: false)
-        XCTAssertEqual(Set(readings.map(\.id)), [.smc("Te05"), .smc("Tg0a"), .smc("Tg0b"), .smc("Tp1a")])
+        let readings = sampler.sampleTemperatures(full: false).filter { $0.id != .cpuHottest }
+        XCTAssertEqual(Set(readings.map(\.id)), [.smc("Te04"), .smc("Tg04"), .smc("Tg0K"), .smc("Tp1i")])
         XCTAssertEqual(sampler.descriptors().count, 4)
-        XCTAssertEqual(sampler.catalogRevision, 1)
+        XCTAssertNotEqual(sampler.catalogRevision, revision)
     }
 
     /// The first read after wake can fail for every sensor at once. That must not lose anything.
     func testWholeGroupFailingTogetherLosesNothing() {
-        let smc = ScriptedSMC(["Tp1a": [50, 0, 0, 0, 50], "Tp1b": [51, 0, 0, 0, 51], "Tp1c": [52, 0, 0, 0, 52], "Tp1d": [53, 0, 0, 0, 53]])
-        let sampler = SensorSampler(smc: smc, hid: nil, clock: { 0 })
+        let smc = ScriptedSMC(["Tp1i": [50, 0, 0, 0, 50], "Tp1m": [51, 0, 0, 0, 51], "Tp1q": [52, 0, 0, 0, 52], "Tp1v": [53, 0, 0, 0, 53]])
+        let sampler = SensorSampler(smc: smc, hid: nil, chip: ChipSensors("Apple M4 Pro"), clock: { 0 })
         _ = sampler.descriptors()
         for _ in 0..<4 {
-            XCTAssertTrue(sampler.sampleTemperatures(full: false).allSatisfy { $0.value >= 50 })
+            XCTAssertTrue(sampler.sampleTemperatures(full: false).allSatisfy { $0.value >= 50 || $0.id == .cpuHottest })
             smc.advance()
         }
         XCTAssertEqual(sampler.descriptors().count, 4)
@@ -328,10 +345,10 @@ final class SensorCatalogTests: XCTestCase {
 
     func testSummary() {
         let groups: [SensorID: SensorGroup] = [
-            .smc("Tp1a"): .cpuPerformance, .smc("Te05"): .cpuEfficiency, .smc("Tg0f"): .gpu, .smc("TB0T"): .battery
+            .smc("Tp1i"): .cpuPerformance, .smc("Te05"): .cpuEfficiency, .smc("Tg0f"): .gpu, .smc("TB0T"): .battery
         ]
         let readings = [
-            SensorReading(id: .smc("Tp1a"), value: 60), SensorReading(id: .smc("Te05"), value: 40),
+            SensorReading(id: .smc("Tp1i"), value: 60), SensorReading(id: .smc("Te05"), value: 40),
             SensorReading(id: .smc("Tg0f"), value: 70), SensorReading(id: .smc("TB0T"), value: 30)
         ]
         let summary = TemperatureSummary.make(readings: readings) { groups[$0] }
@@ -428,11 +445,11 @@ private final class TestClock: @unchecked Sendable {
 
 final class SampleAlignmentTests: XCTestCase {
     func testSlowRatesLandOnTheFastTicks() {
-        let aligned = SamplePlan.aligned([.cpu: 2, .temperatureSummary: 5, .battery: 30, .processes: 3])
+        let aligned = SamplePlan.aligned([.cpu: 2, .temperatureSummary: 5, .battery: 30, .apps: 3])
         XCTAssertEqual(aligned[.cpu], 2)
         XCTAssertEqual(aligned[.temperatureSummary], 6, "5 s becomes 6 s, on the 2 s ticks")
         XCTAssertEqual(aligned[.battery], 30)
-        XCTAssertEqual(aligned[.processes], 3, "4 s would be a third off, so 3 s stays")
+        XCTAssertEqual(aligned[.apps], 3, "4 s would be a third off, so 3 s stays")
     }
 
     func testAlignedPlanSharesWakeups() {

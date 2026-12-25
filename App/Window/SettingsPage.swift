@@ -7,7 +7,9 @@ import UniformTypeIdentifiers
 struct SettingsPage: View {
     let context: AppContext
     @State private var confirmingReset = false
-    @State private var importFailed = false
+    @State private var pendingImport: SettingsImport?
+    /// Why the last export or import did nothing.
+    @State private var fileProblem: String?
 
     private static var version: String {
         let info = Bundle.main.infoDictionary
@@ -53,8 +55,13 @@ struct SettingsPage: View {
             } header: {
                 Text("Notifications")
             } footer: {
-                Text("At most one notification of each kind every 15 minutes.").foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 4) {
+                    NotificationPermissionNote(isOn: settings.stored.notifyHighTemperature || settings.stored.notifyChargeLimit)
+                    Text("A temperature alert comes at most every 15 minutes, the charge alert once each time the limit is reached.")
+                        .foregroundStyle(.secondary)
+                }
             }
+            HistorySettings(context: context)
             UpdatesSection(settings: settings, updates: context.updates)
             HelperSection(control: context.control)
             Section(String(localized: "Data")) {
@@ -64,6 +71,15 @@ struct SettingsPage: View {
                         Button(String(localized: "Import…")) { importSettings() }
                     }
                 }
+                if let fileProblem { InlineNotice(text: fileProblem, level: .warning) }
+                if let date = settings.importedOn, settings.canUndoImport {
+                    LabeledContent {
+                        Button(String(localized: "Undo Import")) { undoImport() }
+                    } label: {
+                        Text("Imported on \(date.formatted(date: .long, time: .shortened))")
+                        Text("Undoing brings back the settings from before. Changes made since then are lost.")
+                    }
+                }
                 LabeledContent(String(localized: "Reset all settings")) {
                     Button(String(localized: "Reset…"), role: .destructive) { confirmingReset = true }
                 }
@@ -71,12 +87,10 @@ struct SettingsPage: View {
             Section(String(localized: "About")) {
                 LabeledContent(String(localized: "Version"), value: Self.version)
                 LabeledContent(String(localized: "Source")) {
-                    if let url = URL(string: "https://github.com/volodya88i/jMacosTweaker") {
-                        Link("github.com/volodya88i/jMacosTweaker", destination: url)
-                    }
+                    Link("github.com/volodya88i/jMacosTweaker", destination: ProjectLinks.source)
                 }
                 LabeledContent(String(localized: "Quit")) {
-                    Button(String(localized: "Quit jMacosTweaker")) { NSApp.terminate(nil) }
+                    Button(String(localized: "Quit Gliese")) { NSApp.terminate(nil) }
                 }
             }
             #if DEBUG
@@ -89,32 +103,101 @@ struct SettingsPage: View {
         .confirmationDialog(String(localized: "Reset all settings?"), isPresented: $confirmingReset) {
             Button(String(localized: "Reset"), role: .destructive) { context.control.resetAllSettings() }
         } message: {
-            Text("Fans return to Auto and modules return to first-run choices. The macOS charge limit stays as it is.")
+            Text("Fans return to Auto and modules return to first-run choices. Your saved curves and scenarios are deleted. The macOS charge limit stays as it is.")
         }
-        .alert(String(localized: "This file could not be imported."), isPresented: $importFailed) {
-            Button(String(localized: "OK"), role: .cancel) {}
-        } message: {
-            Text("It is not a jMacosTweaker settings file, or it is from a newer version.")
+        .confirmationDialog(
+            String(localized: "Replace your settings with this file?"),
+            isPresented: Binding(get: { pendingImport != nil }, set: { if !$0 { pendingImport = nil } }),
+            presenting: pendingImport
+        ) { file in
+            Button(String(localized: "Replace"), role: .destructive) {
+                context.settings.apply(file)
+                context.control.powerSourceChanged()
+            }
+        } message: { file in
+            Text(file.question)
         }
+    }
+
+    private func undoImport() {
+        context.settings.undoImport()
+        context.control.powerSourceChanged()
     }
 
     private func exportSettings() {
         let panel = NSSavePanel()
-        panel.nameFieldStringValue = "jMacosTweaker-settings.json"
+        panel.nameFieldStringValue = "Gliese-settings.json"
         panel.allowedContentTypes = [.json]
-        guard panel.runModal() == .OK, let url = panel.url, let data = context.settings.exportData() else { return }
-        try? data.write(to: url, options: .atomic)
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        fileProblem = FileExport.write(context.settings.exportData(), to: url)
     }
 
     private func importSettings() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.json]
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        // A settings file is a few kilobytes. Anything far larger is not one.
-        guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size < 1_000_000,
-              let data = try? Data(contentsOf: url), context.settings.importData(data) else {
-            importFailed = true
+        fileProblem = nil
+        guard let data = FileImport.read(url) else {
+            fileProblem = FileImport.unreadable
             return
+        }
+        switch SettingsImport.read(data, over: context.settings.stored) {
+        case let .success(file): pendingImport = file
+        case let .failure(problem): fileProblem = problem.text
+        }
+    }
+}
+
+enum FileImport {
+    static let unreadable = String(localized: "Nothing was imported: the file could not be read, or it is far too large.")
+
+    /// Nil if it cannot be read. Settings and curves are a few kilobytes, so anything far larger is neither.
+    static func read(_ url: URL) -> Data? {
+        guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size < 1_000_000 else { return nil }
+        return try? Data(contentsOf: url)
+    }
+}
+
+enum FileExport {
+    /// Returns what went wrong, or nil.
+    static func write(_ data: Data?, to url: URL) -> String? {
+        do {
+            guard let data else { return String(localized: "The file could not be saved.") }
+            try data.write(to: url, options: .atomic)
+            return nil
+        } catch {
+            return String(localized: "The file could not be saved: \(error.localizedDescription)")
+        }
+    }
+}
+
+/// How long the history is kept. It says which app ran when, so it must be easy to find, limit and delete.
+private struct HistorySettings: View {
+    let context: AppContext
+    @State private var confirmingDelete = false
+
+    var body: some View {
+        @Bindable var settings = context.settings
+        Section {
+            Picker(String(localized: "Keep history for"), selection: $settings.stored.historyDays) {
+                Text("Off").tag(0)
+                Text("1 day").tag(1)
+                Text("7 days").tag(7)
+                Text("30 days").tag(30)
+            }
+            LabeledContent(String(localized: "Delete everything recorded so far")) {
+                Button(String(localized: "Delete History…"), role: .destructive) { confirmingDelete = true }
+            }
+        } header: {
+            Text("History")
+        } footer: {
+            Text("Once a minute: temperature, fan speed, power, battery level and the five apps that used the most. Only their names, never what you did in them. It stays on this Mac. Choosing a shorter time deletes what is older.")
+                .foregroundStyle(.secondary)
+        }
+        .confirmationDialog(String(localized: "Delete the whole history?"), isPresented: $confirmingDelete) {
+            Button(String(localized: "Delete"), role: .destructive) { context.insight.deleteHistory() }
+        } message: {
+            Text("This cannot be undone.")
         }
     }
 }
@@ -159,32 +242,68 @@ private struct AccentPicker: View {
     }
 }
 
+/// The choice from the first launch. A copy on the disk image must not become the login item, so it waits until the app
+/// runs from Applications.
+@MainActor
+enum LoginItem {
+    private static let key = "login.wanted"
+    static var wanted: Bool {
+        get { UserDefaults.standard.bool(forKey: key) }
+        set { UserDefaults.standard.set(newValue ? true : nil, forKey: key) }
+    }
+
+    static func registerIfWanted() {
+        guard wanted, Bundle.main.bundlePath.hasPrefix("/Applications/") else { return }
+        wanted = false
+        // Settings shows the result, and says so if macOS wants an approval first.
+        try? SMAppService.mainApp.register()
+    }
+}
+
+/// What macOS says about opening the app at login.
+struct LoginItemState: Equatable {
+    var isOn = false
+    var note: String?
+
+    init() {}
+
+    init(_ status: SMAppService.Status, failed: Bool = false) {
+        // Registered, so the switch is on, but macOS will not open the app before the owner has allowed it there.
+        isOn = status == .enabled || status == .requiresApproval
+        if status == .requiresApproval {
+            note = String(localized: "Waiting for your approval in System Settings, under General > Login Items.")
+        } else if failed {
+            note = String(localized: "Could not change this. Check Login Items in System Settings.")
+        }
+    }
+}
+
 private struct LaunchAtLoginToggle: View {
-    // Read once when the row appears. As an initial value it was asked of the system on every redraw of the page,
-    // because SwiftUI evaluates that expression each time the view is created.
-    @State private var enabled = false
-    @State private var failed = false
+    // Read when the row appears. As an initial value it was asked of the system on every redraw of the page, because
+    // SwiftUI evaluates that expression each time the view is created.
+    @State private var state = LoginItemState()
 
     var body: some View {
         Toggle(isOn: Binding(
-            get: { enabled },
+            get: { state.isOn },
             set: { value in
+                var failed = false
                 do {
                     if value { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
-                    failed = false
                 } catch {
                     failed = true
                 }
-                enabled = SMAppService.mainApp.status == .enabled
+                state = LoginItemState(SMAppService.mainApp.status, failed: failed)
             }
         )) {
             Text("Open at login")
-            if failed {
-                Text("Could not change this. Check Login Items in System Settings.")
-                    .foregroundStyle(.orange)
-            }
+            if let note = state.note { Text(note).foregroundStyle(.orange) }
         }
-        .task { enabled = SMAppService.mainApp.status == .enabled }
+        .task { state = LoginItemState(SMAppService.mainApp.status) }
+        // The approval is given in another app.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            state = LoginItemState(SMAppService.mainApp.status)
+        }
     }
 }
 
@@ -223,7 +342,7 @@ private struct UpdatesSection: View {
             }
         case let .upToDate(date):
             VStack(alignment: .leading, spacing: 2) {
-                Text("jMacosTweaker is up to date")
+                Text("Gliese is up to date")
                 Text("Checked \(date.formatted(.relative(presentation: .named)))").font(.caption).foregroundStyle(.secondary)
             }
         case let .available(release):

@@ -17,10 +17,12 @@ public enum HardwareFactory {
             battery: hasBattery ? battery : nil,
             frequency: FrequencyReader()
         )
-        readers.power = hasBattery ? smc.flatMap { LivePowerReader(smc: $0) } : nil
+        if let smc {
+            readers.power = hasBattery ? LivePowerReader(smc: smc, batteryMillivolts: battery?.millivolts) : DesktopPowerReader(smc: smc)
+        }
         readers.network = NetworkReader()
         readers.disk = DiskReader()
-        readers.processes = ProcessReader()
+        readers.apps = AppUsageReader()
         return readers
     }
 }

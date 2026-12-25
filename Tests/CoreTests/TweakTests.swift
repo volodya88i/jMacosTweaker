@@ -43,7 +43,7 @@ final class TweakEngineTests: XCTestCase {
         XCTAssertEqual(TweakEngine.selection(of: choice, in: store), .custom)
         TweakEngine.apply(1, of: choice, in: store, originals: &originals)
         TweakEngine.apply(2, of: choice, in: store, originals: &originals)
-        TweakEngine.apply(0, of: choice, in: store, originals: &originals)
+        TweakEngine.undo(choice, in: store, originals: &originals)
         XCTAssertEqual(store.values[rate], .int(6))
     }
 
@@ -170,25 +170,6 @@ final class SudoTouchIDTests: XCTestCase {
         XCTAssertEqual(contents, other)
     }
 
-    /// The file Terminal opens, with `sudo` taken out, does the same thing and removes itself.
-    func testTerminalScriptWorksAndCleansUp() throws {
-        for enable in [true, false] {
-            let command = (file as NSString).deletingLastPathComponent + "/run.command"
-            let script = SudoTouchID.terminalScript(enable: enable, path: file)
-            XCTAssertEqual(script.components(separatedBy: "if sudo /bin/bash").count, 2)
-            try script.replacingOccurrences(of: "if sudo /bin/bash", with: "if /bin/bash")
-                .replacingOccurrences(of: "\nclear\n", with: "\n").write(toFile: command, atomically: true, encoding: .utf8)
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/bin/bash")
-            process.arguments = [command]
-            process.standardOutput = FileHandle.nullDevice
-            try process.run()
-            process.waitUntilExit()
-            XCTAssertEqual(SudoTouchID.isEnabled(contents: contents), enable)
-            XCTAssertFalse(FileManager.default.fileExists(atPath: command))
-        }
-    }
-
     func testRefusesALink() throws {
         try FileManager.default.createSymbolicLink(atPath: file, withDestinationPath: "/tmp/elsewhere")
         XCTAssertNotEqual(try run(SudoTouchID.enableScript), 0)
@@ -222,22 +203,6 @@ final class EnergyControlTests: XCTestCase {
         XCTAssertEqual(calls.count, 1)
         obeys = false
         XCTAssertNotNil(EnergyControl.apply(EnergyRequest(source: .battery, mode: .automatic), run: run), "a silent failure is caught")
-    }
-}
-
-final class ProcessNameTests: XCTestCase {
-    func testCutNamesAreCompleted() {
-        let path = "/Applications/Google Chrome.app/Contents/Helpers/Google Chrome Helper (Renderer).app/Contents/MacOS/Google Chrome Helper (Renderer)"
-        XCTAssertEqual(ProcessMath.fullName(short: "Google Chrome Helper (Renderer", path: path), "Google Chrome Helper (Renderer)")
-        XCTAssertEqual(ProcessMath.fullName(short: "renamed by the process itself..", path: path), "renamed by the process itself..")
-    }
-
-    func testOnlyShownRowsAreNamed() {
-        let all = (1...50).map { ProcessUsage(pid: Int32($0), name: "", cpu: Double($0), memory: UInt64($0)) }
-        var asked: [Int32] = []
-        let top = ProcessSnapshot.top(all, count: 5).named { asked.append($0); return "p\($0)" }
-        XCTAssertEqual(asked.count, 5, "the same five rows lead both lists")
-        XCTAssertEqual(top.byCPU.first?.name, "p50")
     }
 }
 

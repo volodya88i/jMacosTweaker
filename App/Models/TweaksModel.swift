@@ -62,6 +62,34 @@ enum MaintenanceTask: String, CaseIterable, Identifiable {
     var needsPassword: Bool { self == .flushDNS || self == .rebuildSpotlight }
 }
 
+/// The Finder, as far as restarting it goes. Tests have one of their own.
+@MainActor
+protocol FinderControlling {
+    var isRunning: Bool { get }
+    /// Asks it to quit, which it may take its time over.
+    func quit()
+    func open() async
+}
+
+struct SystemFinder: FinderControlling {
+    private let identifier = "com.apple.finder"
+
+    private var running: NSRunningApplication? {
+        NSRunningApplication.runningApplications(withBundleIdentifier: identifier).first { !$0.isTerminated }
+    }
+
+    var isRunning: Bool { running != nil }
+
+    func quit() { running?.terminate() }
+
+    func open() async {
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: identifier) else { return }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = false
+        _ = try? await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
+    }
+}
+
 /// Reads and changes system preferences for the Tweaks page. Shows what the system says, and remembers only what each
 /// preference was before this app first changed it.
 @MainActor
@@ -94,12 +122,20 @@ final class TweaksModel {
     @ObservationIgnored private let store: any PreferenceStoring
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let control: ControlModel
+    @ObservationIgnored private let finder: any FinderControlling
+    @ObservationIgnored private let finderPatience: Duration
+    @ObservationIgnored private var reopening: Task<Void, Never>?
     @ObservationIgnored private var pendingRestarts: Set<TweakEffect> = []
     @ObservationIgnored private var restarting: Task<Void, Never>?
 
     private static let originalsKey = "tweaks.originals"
 
-    init(control: ControlModel, defaults: UserDefaults, store: any PreferenceStoring = SystemPreferences()) {
+    init(
+        control: ControlModel, defaults: UserDefaults, store: any PreferenceStoring = SystemPreferences(),
+        finder: any FinderControlling = SystemFinder(), finderPatience: Duration = .seconds(5)
+    ) {
+        self.finder = finder
+        self.finderPatience = finderPatience
         self.control = control
         self.defaults = defaults
         self.store = store
@@ -130,20 +166,21 @@ final class TweaksModel {
 
     func choose(_ option: Int, for tweak: Tweak) {
         // The record is saved before the change, so a crash in between can still be undone.
-        var updated = originals
-        let trial = TweakEngine.apply(option, of: tweak, in: DryRun(base: store), originals: &updated)
-        guard trial else {
+        var records = originals
+        guard TweakEngine.record(option, of: tweak, in: store, originals: &records) else {
             notice = String(localized: "“\(tweak.title)” is managed by your organization.")
             return
         }
-        let merged = originals.merging(updated) { current, _ in current }
-        save(merged)
-        var final = originals
-        let succeeded = TweakEngine.apply(option, of: tweak, in: store, originals: &final)
-        originals = final
-        save(final)
-        selections[tweak.id] = TweakEngine.selection(of: tweak, in: store)
+        save(records)
+        let succeeded = TweakEngine.apply(option, of: tweak, in: store, originals: &records)
+        finish(tweak, records, succeeded)
         notice = succeeded ? nil : String(localized: "macOS did not accept “\(tweak.title)”.")
+    }
+
+    private func finish(_ tweak: Tweak, _ records: [PreferenceKey: TweakOriginal], _ succeeded: Bool) {
+        originals = records
+        save(records)
+        selections[tweak.id] = TweakEngine.selection(of: tweak, in: store)
         guard succeeded else { return }
         switch tweak.effect {
         case .restartsDock, .restartsFinder: scheduleRestart(tweak.effect)
@@ -168,8 +205,16 @@ final class TweaksModel {
         scheduleRestart(.restartsDock)
     }
 
+    /// Back to what was recorded. What cannot be undone stays listed, and is named.
     func undoAll() {
-        for tweak in changed { choose(0, for: tweak) }
+        var failed: [String] = []
+        for tweak in changed {
+            var records = originals
+            let succeeded = TweakEngine.undo(tweak, in: store, originals: &records)
+            finish(tweak, records, succeeded)
+            if !succeeded { failed.append(tweak.title) }
+        }
+        notice = failed.isEmpty ? nil : String(localized: "Could not undo: \(failed.joined(separator: ", ")). These stay listed.")
     }
 
     private func save(_ value: [PreferenceKey: TweakOriginal]) {
@@ -196,23 +241,36 @@ final class TweaksModel {
         }
     }
 
-    /// Asks the Finder to quit instead of killing it, because it may be in the middle of copying files. The Finder can
-    /// write its own preferences as it quits, so changes are put in place again before it opens.
+    /// Asks the Finder to quit instead of killing it, because it may be in the middle of copying files, and opens it
+    /// again, also if it was not running. The Finder can write its own preferences as it quits, so changes are put in
+    /// place again before it opens.
     private func restartFinder() async {
-        let identifier = "com.apple.finder"
         let wanted = TweakCatalog.all.filter { $0.effect == .restartsFinder }.flatMap(\.keys).map { ($0, store.value($0)) }
-        guard let finder = NSRunningApplication.runningApplications(withBundleIdentifier: identifier).first else { return }
-        finder.terminate()
-        for _ in 0..<50 where !finder.isTerminated { try? await Task.sleep(for: .milliseconds(100)) }
-        guard finder.isTerminated else {
-            notice = String(localized: "The Finder is busy, so it was not restarted. The change shows the next time it starts.")
+        reopening?.cancel()
+        reopening = nil
+        finder.quit()
+        if await finderQuit(within: finderPatience) {
+            await reopenFinder(wanted)
             return
         }
+        notice = String(localized: "The Finder is still busy. It opens again once it has quit.")
+        reopening = Task {
+            guard await finderQuit(within: .seconds(600)) else { return }
+            await reopenFinder(wanted)
+        }
+    }
+
+    private func finderQuit(within patience: Duration) async -> Bool {
+        let deadline = ContinuousClock.now + patience
+        while finder.isRunning, ContinuousClock.now < deadline, !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        return !finder.isRunning && !Task.isCancelled
+    }
+
+    private func reopenFinder(_ wanted: [(PreferenceKey, TweakValue?)]) async {
         for (key, value) in wanted where store.value(key) != value { _ = store.set(key, to: value) }
-        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: identifier) else { return }
-        let configuration = NSWorkspace.OpenConfiguration()
-        configuration.activates = false
-        _ = try? await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
+        await finder.open()
     }
 
     // MARK: Maintenance
@@ -230,10 +288,10 @@ final class TweaksModel {
                 return
             }
             if task.needsPassword {
-                switch await AdminShell.run(command, prompt: String(localized: "jMacosTweaker wants to run “\(task.title)”.")) {
+                switch await AdminShell.run(command, prompt: String(localized: "Gliese wants to run “\(task.title)”.")) {
                 case .finished: finished = task
                 case .cancelled: break
-                case let .failed(message): notice = message
+                case let .failed(message, _): notice = message
                 }
             } else if await Self.run(command) {
                 finished = task
@@ -258,15 +316,16 @@ final class TweaksModel {
 
     // MARK: Touch ID for sudo
 
-    /// Opens Terminal with the command. The page reads the real state again when the user comes back.
-    func setTouchIDForSudo(_ enabled: Bool) {
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("Touch ID for sudo \(UUID().uuidString.prefix(8)).command")
-        guard let terminal = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal"),
-              FileManager.default.createFile(atPath: file.path, contents: Data(SudoTouchID.terminalScript(enable: enabled).utf8), attributes: [.posixPermissions: 0o700]) else {
+    /// Copies the command and opens Terminal, where the user pastes it. The page reads the real state again when the user
+    /// comes back.
+    func copyAndOpenTerminal(_ command: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(command, forType: .string)
+        guard let terminal = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal") else {
             notice = String(localized: "Terminal could not be opened.")
             return
         }
-        NSWorkspace.shared.open([file], withApplicationAt: terminal, configuration: NSWorkspace.OpenConfiguration())
+        NSWorkspace.shared.openApplication(at: terminal, configuration: NSWorkspace.OpenConfiguration())
     }
 
     // MARK: Energy mode
@@ -288,17 +347,9 @@ final class TweaksModel {
         energy.modes[source] = mode
         Task {
             energyError = await control.helper.applyEnergy(EnergyRequest(source: source, mode: mode))
-            onEnergyChosen()
+            // A choice that did not arrive changes nothing, a scenario's mode included.
+            if energyError == nil { onEnergyChosen() }
             await refreshEnergy()
         }
     }
-}
-
-/// Answers from the real store and swallows writes, to learn what a change would record before making it.
-private struct DryRun: PreferenceStoring {
-    let base: any PreferenceStoring
-
-    func value(_ key: PreferenceKey) -> TweakValue? { base.value(key) }
-    func set(_ key: PreferenceKey, to value: TweakValue?) -> Bool { true }
-    func isManaged(_ key: PreferenceKey) -> Bool { base.isManaged(key) }
 }

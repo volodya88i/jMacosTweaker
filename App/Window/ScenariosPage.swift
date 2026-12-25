@@ -52,7 +52,7 @@ struct ScenariosPage: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            Text("Scenarios work while jMacosTweaker runs. Anything you change by hand meanwhile counts until the scenario ends.")
+            Text("Scenarios work while Gliese runs. Anything you change by hand meanwhile counts until the scenario ends.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -102,17 +102,17 @@ struct ScenariosPage: View {
         if let index = scenarios.firstIndex(where: { $0.id == scenario.id }) {
             context.settings.stored.scenarios[index] = scenario
         } else {
-            context.settings.stored.scenarios.append(scenario)
+            withMotion(Motion.layout) { context.settings.stored.scenarios.append(scenario) }
         }
     }
 
     private func delete(_ scenario: Scenario) {
-        withAnimation(.smooth(duration: 0.25)) { context.settings.stored.scenarios.removeAll { $0.id == scenario.id } }
+        withMotion(Motion.layout) { context.settings.stored.scenarios.removeAll { $0.id == scenario.id } }
     }
 
     private func move(_ scenario: Scenario, by offset: Int) {
         guard let index = scenarios.firstIndex(where: { $0.id == scenario.id }), scenarios.indices.contains(index + offset) else { return }
-        withAnimation(.smooth(duration: 0.25)) { context.settings.stored.scenarios.swapAt(index, index + offset) }
+        withMotion(Motion.layout) { context.settings.stored.scenarios.swapAt(index, index + offset) }
     }
 }
 
@@ -192,7 +192,7 @@ private struct TemplateCard: View {
             .cardSurface()
             .contentShape(RoundedRectangle(cornerRadius: Tokens.Size.cardRadius))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(CardButtonStyle())
         .accessibilityElement(children: .combine)
     }
 }
@@ -213,7 +213,7 @@ private struct ScenarioCard: View {
             HStack(spacing: 12) {
                 Button(action: edit) {
                     HStack(spacing: 12) {
-                        ScenarioIcon(scenario: scenario)
+                        ScenarioIcon(scenario: scenario).modifier(Hop(when: isActive))
                         VStack(alignment: .leading, spacing: 3) {
                             HStack(spacing: 8) {
                                 Text(scenario.name).font(.headline).lineLimit(1)
@@ -254,6 +254,8 @@ private struct ScenarioCard: View {
             }
             ForEach(problems, id: \.self) { InlineNotice(text: $0, level: .warning) }
         }
+        .motion(Motion.layout, value: isActive)
+        .motion(Motion.layout, value: scenario.isOn)
     }
 
     /// Why a part of it cannot work right now.
@@ -327,6 +329,8 @@ private struct ScenarioEditor: View {
 
     private var name: String { scenario.name.trimmingCharacters(in: .whitespacesAndNewlines) }
 
+    private var hasFixedSpeed: Bool { if case .fixed = scenario.then.fan { true } else { false } }
+
     /// What is missing before it can be saved.
     private var hint: String? {
         if name.isEmpty { return String(localized: "Give it a name.") }
@@ -380,6 +384,8 @@ private struct ScenarioEditor: View {
                 }
             }
             .formStyle(.grouped)
+            .motion(Motion.layout, value: [scenario.when.hours != nil, scenario.when.apps.isEmpty, hasFixedSpeed])
+            .motion(Motion.layout, value: scenario.when.apps.map(\.id))
             Divider()
             HStack(spacing: 10) {
                 if let hint { Text(hint).foregroundStyle(.secondary).lineLimit(1) }

@@ -16,7 +16,9 @@ struct WidgetContent: Equatable {
 
 enum WidgetEvaluator {
     @MainActor
-    static func content(for config: WidgetConfig, store: MonitorStore, unit: TemperatureUnit) -> WidgetContent {
+    static func content(
+        for config: WidgetConfig, store: MonitorStore, unit: TemperatureUnit, now: TimeInterval = ProcessInfo.processInfo.systemUptime
+    ) -> WidgetContent {
         var result = WidgetContent(module: config.module, value: "–")
         switch config.module {
         case .cpu:
@@ -30,9 +32,15 @@ enum WidgetEvaluator {
         case .gpu:
             if let usage = store.gpu.current?.device { fill(&result, raw: usage * 100, fraction: usage, text: Format.percent(usage)) }
         case .temperature:
-            let pinned = config.pinnedSensor.flatMap { store.sensors.stats[$0]?.latest }
-            if pinned != nil, let id = config.pinnedSensor { result.label = store.sensors.shortLabel(for: id) }
-            if let celsius = pinned ?? store.sensors.summary?.hottest {
+            // A chosen sensor never gives way to another: silent, or not heard from yet, it shows a dash.
+            let celsius: Double?
+            if let id = config.pinnedSensor {
+                result.label = store.sensors.shortLabel(for: id)
+                celsius = store.sensors.stats[id].flatMap { now - $0.lastSeen <= SensorsModel.staleAfter ? $0.latest : nil }
+            } else {
+                celsius = store.sensors.summary?.hottest
+            }
+            if let celsius {
                 fill(&result, raw: celsius, fraction: min(celsius / 100, 1), text: Format.temperature(celsius, unit: unit))
             }
         case .fans:
@@ -96,19 +104,39 @@ enum WidgetEvaluator {
         return .normal
     }
 
-    /// Whether a widget should be in the menu bar. `wasVisible` adds hysteresis so a value hovering near the limit
-    /// does not make the item flap.
-    static func isVisible(rule: VisibilityRule, raw: Double?, battery: BatterySnapshot?, wasVisible: Bool) -> Bool {
-        let margin = wasVisible ? 2.0 : 0
+    /// An item that a value brought into the menu bar stays at least this long.
+    static let minimumTimeOnScreen: TimeInterval = 10
+
+    /// How far a value has to move back past its limit before the item hides again: a tenth of the limit, at least what
+    /// the module's value jitters by, and never so much that a small limit cannot be crossed back.
+    static func margin(_ module: Module, limit: Double) -> Double {
+        let least: Double = switch module {
+        case .cpu, .memory, .gpu, .battery, .temperature: 2
+        case .fans: 100
+        case .power: 1
+        case .network, .disk: 0.1
+        }
+        return min(max(abs(limit) / 10, least), abs(limit) / 2)
+    }
+
+    /// Whether a widget should be in the menu bar. `wasVisible` and `onScreenFor` keep a value hovering near the limit
+    /// from making the item flap.
+    static func isVisible(
+        rule: VisibilityRule, module: Module, raw: Double?, battery: BatterySnapshot?, wasVisible: Bool, onScreenFor: TimeInterval?
+    ) -> Bool {
+        let settled = !wasVisible || (onScreenFor ?? .infinity) >= minimumTimeOnScreen
+        func threshold(_ limit: Double, _ holds: (Double, Double) -> Bool) -> Bool {
+            guard let raw else { return wasVisible }
+            let allowed = holds(raw, wasVisible ? margin(module, limit: limit) : 0)
+            return allowed || (wasVisible && !settled)
+        }
         switch rule {
         case .always:
             return true
         case let .above(limit):
-            guard let raw else { return wasVisible }
-            return raw >= limit - margin
+            return threshold(limit) { raw, margin in raw >= limit - margin }
         case let .below(limit):
-            guard let raw else { return wasVisible }
-            return raw <= limit + margin
+            return threshold(limit) { raw, margin in raw <= limit + margin }
         case .whileCharging:
             return battery?.state == .charging
         case .onBattery:
