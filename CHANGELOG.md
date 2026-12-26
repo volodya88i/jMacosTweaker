@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.1 - 2026-12-26
+
+- **New license: free, but not for sale.** You can use, change and share Gliese. A version you share must be free, with public
+  source code, credit to the author and its own name. Versions up to 0.4.0 keep the terms they came with.
+- The links in the app and the update check use the new address on GitHub, volodya88i/Gliese.
+- The sources of the sensor table are named in `THIRD_PARTY_NOTICES.md`.
+
 ## 0.4.0 - 2026-12-25
 
 **jMacosTweaker is now called Gliese.** It is the same app. The installer replaces the old copy in Applications, and settings,

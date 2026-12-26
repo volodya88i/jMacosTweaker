@@ -135,6 +135,10 @@ Removing: use Remove Helper… in Settings before you move the app to the Trash.
 the app is already gone, run this in Terminal:
 
    /usr/bin/sudo "/Library/Application Support/jMacosTweaker/uninstall_helper.sh"
+
+License: free to use, change and share with credit, not for sale. The terms:
+
+   https://github.com/volodya88i/Gliese/blob/main/LICENSE
 NOTES
 # The key itself stays out of the image: a forged image would bring its own.
 if [ -f "$(dirname "$0")/allowed_signers" ]; then

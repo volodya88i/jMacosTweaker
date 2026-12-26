@@ -1,35 +1,67 @@
-"Commons Clause" License Condition v1.0
-
-The Software is provided to you by the Licensor under the License, as defined below, subject to the following condition.
-
-Without limiting other conditions in the License, the grant of rights under the License will not include, and the License does not grant to you, the right to Sell the Software.
-
-For purposes of the foregoing, "Sell" means practicing any or all of the rights granted to you under the License to provide to third parties, for a fee or other consideration (including without limitation fees for hosting or consulting/ support services related to the Software), a product or service whose value derives, entirely or substantially, from the functionality of the Software. Any license notice or attribution required by the License must also include this Commons Clause License Condition notice.
-
-Software: Gliese
-License: MIT
-Licensor: Vladimir (https://github.com/volodya88i)
-
----
-
-MIT License
+Gliese Noncommercial License, version 1.0
 
 Copyright (c) 2026 Vladimir (https://github.com/volodya88i)
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+In short: use Gliese, read its code, change it and share your version for free, with the source code and with credit to
+the author. Do not sell it, and do not make closed copies. The terms below are what counts.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+1. Words used here
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+"Gliese" is the app, its helper, source code, scripts, texts, icon and images in this repository and in its releases.
+"The author" is the copyright holder named above. "Your version" is anything that contains code or other material from
+Gliese or is based on it. "Share" means giving a copy to anyone else in any form, publishing and uploading included.
+
+2. What you may do
+
+If you follow these terms, the author allows you, free of charge, to:
+
+a. install and run Gliese, also on a computer you use for work;
+b. read, study and change the source code;
+c. share Gliese and your version, as section 3 says.
+
+3. When you share
+
+a. It is free. Nobody pays for it, in any way section 4 names.
+b. The complete source code of what you share, with everything needed to build it, is public and free to get, for example
+   on GitHub. A built app comes with a link to it.
+c. You name the author and the source where people see it, at least in the README, for example:
+   "Based on Gliese by Vladimir, https://github.com/volodya88i/Gliese".
+d. You say that you changed it, if you did. A changed version has its own name and icon, and does not look as if the
+   author made or approved it.
+e. This license and the copyright notices stay in place, and what you share is under this same license.
+
+4. No money
+
+Without written permission from the author, you may not sell Gliese or your version, rent it out, charge for downloads,
+features, updates or access, show advertising in it, or make it part of a paid product or service.
+Voluntary donations are fine if nothing depends on them.
+
+5. Changes you offer to the author
+
+If you offer a change to the author, for example as a pull request, you confirm that you have the right to do so. You
+keep your copyright, and you allow the author, permanently, worldwide and free of charge, to use, change, share and sell
+the change as part of Gliese and to license it under any terms.
+
+6. Third-party material and your legal rights
+
+Material from others keeps its own license, see THIRD_PARTY_NOTICES.md. Nothing here limits rights that the law or the
+terms of GitHub give you and that this license cannot take away.
+
+7. Earlier versions
+
+Versions up to and including 0.4.0 were released under the MIT License with the Commons Clause. Copies received under
+those terms keep them. This license covers every version and commit that contains it.
+
+8. End of the license
+
+If you break these terms, your rights under this license end. They come back if you put it right, or delete or take down
+what you shared, within 30 days of learning about it. People who received a copy from you and follow these terms keep
+their rights. Sections 4, 5 and 9 stay in force.
+
+9. No warranty
+
+GLIESE CONTROLS HARDWARE THROUGH INTERFACES THAT APPLE DOES NOT DOCUMENT. IT IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR
+PURPOSE AND NONINFRINGEMENT. YOU USE IT AT YOUR OWN RISK. AS FAR AS THE LAW ALLOWS, THE AUTHOR IS NOT LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN CONTRACT, TORT OR OTHERWISE, ARISING FROM GLIESE OR ITS USE, INCLUDING
+DAMAGE TO HARDWARE AND LOSS OF DATA.

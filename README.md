@@ -253,6 +253,9 @@ guarantee safety on undocumented hardware interfaces. You use it at your own ris
 
 ## License
 
-MIT with the Commons Clause. See [LICENSE](LICENSE). You can use, change and share the code for free, including at work,
-but you cannot sell it or a product or service that gets its value mainly from it. This restriction means it is
-source-available, not open source by the OSI definition.
+Gliese Noncommercial License, see [LICENSE](LICENSE). You can use Gliese for free, including at work, read and change its
+code, and share your own version. Your version must be free, have public source code, credit "Gliese by Vladimir" with a
+link to this page, and carry its own name. Selling it, or making it part of something paid, is not allowed.
+
+This is source-available, not open source by the OSI definition, because of the ban on selling. Versions up to 0.4.0 came
+under the MIT License with the Commons Clause, and copies received that way keep those terms.

@@ -7,6 +7,11 @@ brew install xcodegen
 tools/test.sh
 ```
 
+## License of your changes
+
+Gliese is under the Gliese Noncommercial License, see `LICENSE`. By offering a change here you allow the author to use it
+in Gliese under any license terms, as section 5 of `LICENSE` says.
+
 ## Rules
 
 - Read `SAFETY.md` first. Its invariants are not negotiable.
